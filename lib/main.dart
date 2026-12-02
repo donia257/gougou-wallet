@@ -1,11 +1,16 @@
 import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
+
 import 'backup_page.dart';
 import 'category_page.dart';
+import 'cloud_page.dart';
+import 'cloud_sync.dart';
 import 'entry_editor.dart';
 import 'ledger.dart';
+import 'ledger_merge.dart';
 import 'repository.dart';
 import 'ui.dart';
 import 'selection_ui.dart';
@@ -107,10 +112,23 @@ class LedgerHome extends StatefulWidget {
   State<LedgerHome> createState() => _LedgerHomeState();
 }
 
-class _LedgerHomeState extends State<LedgerHome> with RouteAware {
+class _LedgerHomeState extends State<LedgerHome>
+    with RouteAware, WidgetsBindingObserver {
   late final repository = widget.repository ?? LedgerRepository();
   late final imageShares = widget.imageShares ?? ImageShareService();
+  late final cloud = CloudSyncController(
+    repository: repository,
+    currentLedger: () => ledger,
+    canSync: () =>
+        mounted &&
+        !busy &&
+        !loading &&
+        !loadFailed &&
+        (homeRoute?.isCurrent == true || cloudRoute?.isCurrent == true),
+    apply: applyCloudLedger,
+  );
   ModalRoute<dynamic>? homeRoute;
+  ModalRoute<dynamic>? cloudRoute;
   bool openingSharedReceipt = false;
   int scansInProgress = 0;
   Ledger? ledger;
@@ -130,6 +148,7 @@ class _LedgerHomeState extends State<LedgerHome> with RouteAware {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     imageShares.start(checkSharedImage);
     load();
   }
@@ -146,7 +165,15 @@ class _LedgerHomeState extends State<LedgerHome> with RouteAware {
   }
 
   @override
-  void didPopNext() => checkSharedImage();
+  void didPopNext() {
+    checkSharedImage();
+    cloud.schedule();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    cloud.foreground(state == AppLifecycleState.resumed);
+  }
 
   void checkSharedImage() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -196,7 +223,9 @@ class _LedgerHomeState extends State<LedgerHome> with RouteAware {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     walletRouteObserver.unsubscribe(this);
+    cloud.dispose();
     imageShares.dispose();
     entryDockTimer?.cancel();
     search.dispose();
@@ -231,6 +260,7 @@ class _LedgerHomeState extends State<LedgerHome> with RouteAware {
           loading = false;
         });
         checkSharedImage();
+        unawaited(cloud.start());
       }
     } catch (_) {
       if (mounted) {
@@ -248,16 +278,8 @@ class _LedgerHomeState extends State<LedgerHome> with RouteAware {
     try {
       await repository.save(next, snapshotReason: snapshotReason);
       if (mounted) {
-        setState(() {
-          ledger = next;
-          loadFailed = false;
-          if (!next.categories.any((c) => c.id == filterCategory)) {
-            filterCategory = null;
-          }
-          if (!next.accounts.any((a) => a.id == filterAccount)) {
-            filterAccount = null;
-          }
-        });
+        setState(() => showLedger(next));
+        cloud.localChanged();
       }
       return true;
     } catch (_) {
@@ -268,6 +290,56 @@ class _LedgerHomeState extends State<LedgerHome> with RouteAware {
         setState(() => busy = false);
         checkSharedImage();
       }
+    }
+  }
+
+  void showLedger(Ledger next) {
+    ledger = next;
+    loadFailed = false;
+    if (!next.categories.any((c) => c.id == filterCategory)) {
+      filterCategory = null;
+    }
+    if (!next.accounts.any((a) => a.id == filterAccount)) {
+      filterAccount = null;
+    }
+  }
+
+  Future<bool> applyCloudLedger(
+    String username,
+    Ledger expected,
+    Ledger next,
+    DateTime completedAt,
+  ) async {
+    if (busy || !identical(ledger, expected)) return false;
+    final changing = !sameLedger(expected, next);
+    if (changing) setState(() => busy = true);
+    try {
+      final saved = await repository.applySync(
+        username: username,
+        expected: expected,
+        next: changing ? next : expected,
+        completedAt: completedAt,
+      );
+      if (mounted && saved && changing) setState(() => showLedger(next));
+      return saved;
+    } finally {
+      if (mounted && changing) {
+        setState(() => busy = false);
+        checkSharedImage();
+      }
+    }
+  }
+
+  Future<void> openCloud() async {
+    final route = MaterialPageRoute<void>(
+      builder: (context) => CloudPage(sync: cloud),
+    );
+    cloudRoute = route;
+    try {
+      await Navigator.of(context).push(route);
+    } finally {
+      cloudRoute = null;
+      cloud.schedule();
     }
   }
 
@@ -1261,6 +1333,16 @@ class _LedgerHomeState extends State<LedgerHome> with RouteAware {
     panel(
       Column(
         children: [
+          ListenableBuilder(
+            listenable: cloud,
+            builder: (context, _) => ListTile(
+              leading: const Icon(Icons.cloud_outlined, color: forest),
+              title: const Text('账号与云同步'),
+              subtitle: Text(cloud.status),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: busy ? null : openCloud,
+            ),
+          ),
           ListTile(
             leading: const Icon(Icons.backup_outlined, color: forest),
             title: const Text('数据与备份'),
@@ -1292,7 +1374,7 @@ class _LedgerHomeState extends State<LedgerHome> with RouteAware {
                 width: 48,
                 height: 48,
               ),
-              children: const [Text('认真记下每一天的生活。账本保存在本机，支持 JSON 完整备份。')],
+              children: const [Text('账本支持离线使用、云同步和 JSON 完整备份。')],
             ),
           ),
         ],

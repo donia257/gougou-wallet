@@ -35,7 +35,7 @@ class FakeUpdateService extends UpdateService {
   @override
   Future<GithubRelease> latest() async {
     calls++;
-    return const GithubRelease(tag: 'v0.4.0', notes: '更新内容');
+    return const GithubRelease(tag: 'v0.4.1', notes: '更新内容');
   }
 }
 
@@ -254,7 +254,7 @@ void main() {
       await tester.tap(find.widgetWithText(FilledButton, '检查更新'));
       await tester.pumpAndSettle();
       expect(service.calls, 1);
-      expect(find.text('发现新版本 v0.4.0'), findsOneWidget);
+      expect(find.text('发现新版本 v0.4.1'), findsOneWidget);
       expect(find.text('到 GitHub 下载新版'), findsOneWidget);
     },
   );
@@ -507,7 +507,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull, reason: '$size $tab collapsed');
       }
-      for (final title in ['分类管理', '数据与备份', '检查更新']) {
+      for (final title in ['分类管理', '账号与云同步', '数据与备份', '检查更新']) {
         await tester.drag(find.byType(CustomScrollView), const Offset(0, 2000));
         await tester.pumpAndSettle();
         await Scrollable.ensureVisible(

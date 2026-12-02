@@ -14,6 +14,8 @@ class MainActivity : FlutterActivity() {
         ocr = ChineseOcrHandler(this)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "wangwang_wallet/chinese_ocr")
             .setMethodCallHandler(ocr)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "wangwang_wallet/cloud_session")
+            .setMethodCallHandler(CloudSessionStore(this))
         shares = ImageShareHandler(this, flutterEngine.dartExecutor.binaryMessenger)
         shares?.receive(intent)
     }
