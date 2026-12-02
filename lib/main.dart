@@ -9,8 +9,10 @@ import 'category_page.dart';
 import 'cloud_page.dart';
 import 'cloud_sync.dart';
 import 'entry_editor.dart';
+import 'import_page.dart';
 import 'ledger.dart';
 import 'ledger_merge.dart';
+import 'my_page.dart';
 import 'repository.dart';
 import 'ui.dart';
 import 'selection_ui.dart';
@@ -405,18 +407,29 @@ class _LedgerHomeState extends State<LedgerHome>
     ),
   );
 
-  Future<void> setBudget() async {
+  Future<void> openBillImport() => Navigator.of(context).push(
+    MaterialPageRoute<void>(
+      builder: (context) => BillImportPage(
+        currentLedger: () => ledger!,
+        onCommit: (next, reason) => commit(next, snapshotReason: reason),
+      ),
+    ),
+  );
+
+  Future<void> setBudget({DateTime? forMonth}) async {
+    final target = forMonth ?? month;
+    final key = monthKey(target);
     final result = await showDialog<String>(
       context: context,
       builder: (context) =>
-          BudgetDialog(month: month, cents: ledger!.budgets[monthKey(month)]),
+          BudgetDialog(month: target, cents: ledger!.budgets[key]),
     );
     if (result == null || !mounted) return;
     final budgets = Map<String, int>.from(ledger!.budgets);
     if (result.isEmpty) {
-      budgets.remove(monthKey(month));
+      budgets.remove(key);
     } else {
-      budgets[monthKey(month)] = parseMoney(result);
+      budgets[key] = parseMoney(result);
     }
     await commit(ledger!.copyWith(budgets: budgets));
   }
@@ -486,7 +499,7 @@ class _LedgerHomeState extends State<LedgerHome>
         ),
       );
     }
-    final monthly = monthlyEntries;
+    final isMyPage = page == 3;
     final bills = page == 1 ? filteredEntries : <LedgerEntry>[];
     final rows = groupedRows(bills);
     return Scaffold(
@@ -509,19 +522,27 @@ class _LedgerHomeState extends State<LedgerHome>
                 child: CustomScrollView(
                   key: ValueKey(page),
                   slivers: [
-                    WalletSliverHeader(expanded: header()),
+                    WalletSliverHeader(
+                      expanded: isMyPage ? const MyPageTitle() : header(),
+                      compact: isMyPage,
+                    ),
                     if (busy)
                       const SliverToBoxAdapter(
                         child: LinearProgressIndicator(minHeight: 2),
                       ),
                     SliverPadding(
-                      padding: const EdgeInsets.fromLTRB(22, 24, 22, 0),
+                      padding: EdgeInsets.fromLTRB(
+                        22,
+                        isMyPage ? 12 : 24,
+                        22,
+                        0,
+                      ),
                       sliver: SliverList.list(
                         children: switch (page) {
                           0 => homeContent(),
                           1 => billControls(bills),
-                          2 => statsContent(monthly),
-                          _ => settingsContent(),
+                          2 => statsContent(monthlyEntries),
+                          _ => [myContent()],
                         },
                       ),
                     ),
@@ -550,7 +571,10 @@ class _LedgerHomeState extends State<LedgerHome>
                         final remaining =
                             constraints.viewportMainAxisExtent -
                             constraints.precedingScrollExtent +
-                            WalletSliverHeader.expandedExtent(context) -
+                            WalletSliverHeader.expandedExtent(
+                              context,
+                              compact: isMyPage,
+                            ) -
                             kToolbarHeight;
                         return SliverToBoxAdapter(
                           child: SizedBox(
@@ -566,7 +590,7 @@ class _LedgerHomeState extends State<LedgerHome>
           ],
         ),
       ),
-      floatingActionButton: page == 3
+      floatingActionButton: isMyPage
           ? null
           : DockingEntryButton(
               docked: entryButtonDocked,
@@ -598,8 +622,9 @@ class _LedgerHomeState extends State<LedgerHome>
               label: '统计',
             ),
             NavigationDestination(
-              icon: Icon(Icons.settings_outlined),
-              label: '设置',
+              icon: Icon(Icons.person_outline_rounded),
+              selectedIcon: Icon(Icons.person_rounded),
+              label: '我的',
             ),
           ],
         ),
@@ -627,7 +652,7 @@ class _LedgerHomeState extends State<LedgerHome>
               style: TextStyle(color: forest, fontWeight: FontWeight.w700),
             ),
           ),
-          if (page != 3 && page != 1)
+          if (page != 1)
             DecoratedBox(
               decoration: BoxDecoration(
                 color: Colors.white,
@@ -696,7 +721,7 @@ class _LedgerHomeState extends State<LedgerHome>
       ),
       const SizedBox(height: 18),
       Text(
-        ['把日子，慢慢记好。', '每一笔，都有迹可循。', '看见生活的去向。', '让记账更顺手。'][page],
+        ['把日子，慢慢记好。', '每一笔，都有迹可循。', '看见生活的去向。'][page],
         style: const TextStyle(
           fontSize: 25,
           height: 1.4,
@@ -1296,96 +1321,41 @@ class _LedgerHomeState extends State<LedgerHome>
     ];
   }
 
-  List<Widget> settingsContent() => [
-    sectionTitle('记账偏好'),
-    const SizedBox(height: 12),
-    panel(
-      Column(
-        children: [
-          ListTile(
-            leading: const Icon(Icons.category_outlined, color: forest),
-            title: const Text('分类管理'),
-            subtitle: const Text('添加、编辑、删除与排序'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: busy
-                ? null
-                : () => Navigator.push(
-                    context,
-                    MaterialPageRoute<void>(
-                      builder: (context) =>
-                          CategoryPage(ledger: ledger!, onSave: commit),
-                    ),
-                  ),
-          ),
-          ListTile(
-            leading: const Icon(Icons.track_changes, color: forest),
-            title: const Text('生活预算'),
-            subtitle: Text('${month.year} 年 ${month.month} 月'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: busy ? null : setBudget,
-          ),
-        ],
-      ),
-    ),
-    const SizedBox(height: 24),
-    sectionTitle('数据与应用'),
-    const SizedBox(height: 12),
-    panel(
-      Column(
-        children: [
-          ListenableBuilder(
-            listenable: cloud,
-            builder: (context, _) => ListTile(
-              leading: const Icon(Icons.cloud_outlined, color: forest),
-              title: const Text('账号与云同步'),
-              subtitle: Text(cloud.status),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: busy ? null : openCloud,
-            ),
-          ),
-          ListTile(
-            leading: const Icon(Icons.backup_outlined, color: forest),
-            title: const Text('数据与备份'),
-            subtitle: const Text('账单导入、撤销、备份与恢复'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: busy ? null : openBackup,
-          ),
-          ListTile(
-            leading: const Icon(Icons.system_update_alt_rounded, color: forest),
-            title: const Text('检查更新'),
-            subtitle: const Text('GitHub 正式版本'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => Navigator.push(
-              context,
-              MaterialPageRoute<void>(builder: (context) => const UpdatePage()),
-            ),
-          ),
-          ListTile(
-            leading: const Icon(Icons.info_outline, color: forest),
-            title: const Text('关于汪汪钱包'),
-            subtitle: const Text('v$appVersion · 构建 $appBuild'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => showAboutDialog(
-              context: context,
-              applicationName: '汪汪钱包',
-              applicationVersion: 'v$appVersion',
-              applicationIcon: Image.asset(
-                'assets/brand/wangwang-wallet-logo.png',
-                width: 48,
-                height: 48,
+  Widget myContent() {
+    final now = DateTime.now();
+    final currentMonth = DateTime(now.year, now.month);
+    return MyPageContent(
+      cloud: cloud,
+      budgetMonth: currentMonth,
+      budgetCents: ledger!.budgets[monthKey(currentMonth)],
+      onAccount: busy ? null : openCloud,
+      onCategories: busy
+          ? null
+          : () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (context) =>
+                    CategoryPage(ledger: ledger!, onSave: commit),
               ),
-              children: const [Text('账本支持离线使用、云同步和 JSON 完整备份。')],
             ),
-          ),
-        ],
+      onBudget: busy ? null : () => setBudget(forMonth: currentMonth),
+      onImport: busy ? null : openBillImport,
+      onBackup: busy ? null : openBackup,
+      onUpdate: () => Navigator.of(
+        context,
+      ).push(MaterialPageRoute<void>(builder: (context) => const UpdatePage())),
+      onAbout: () => showAboutDialog(
+        context: context,
+        applicationName: '汪汪钱包',
+        applicationVersion: 'v$appVersion · 构建 $appBuild',
+        applicationIcon: Image.asset(
+          'assets/brand/wangwang-wallet-logo.png',
+          width: 48,
+          height: 48,
+        ),
+        children: const [Text('账本支持离线使用、云同步和 JSON 完整备份。')],
       ),
-    ),
-    const SizedBox(height: 20),
-    const Text(
-      '账本保存在这台手机上，请定期导出重要数据。',
-      style: TextStyle(color: muted, fontSize: 12, height: 1.7),
-    ),
-  ];
+    );
+  }
 
   Widget dayHeader(DaySummary summary) {
     final now = DateTime.now();

@@ -28,6 +28,10 @@ class MemoryRepository extends LedgerRepository {
 
   @override
   Future<List<RecoverySnapshot>> snapshots() async => [];
+
+  @override
+  Future<({String username, Ledger? baseline, DateTime? completedAt})?>
+  readSyncState() async => null;
 }
 
 class FakeUpdateService extends UpdateService {
@@ -35,7 +39,7 @@ class FakeUpdateService extends UpdateService {
   @override
   Future<GithubRelease> latest() async {
     calls++;
-    return const GithubRelease(tag: 'v0.4.1', notes: '更新内容');
+    return const GithubRelease(tag: 'v0.4.2', notes: '更新内容');
   }
 }
 
@@ -87,11 +91,40 @@ void main() {
     await tester.tap(find.text('统计'));
     await tester.pumpAndSettle();
     expect(find.text('钱花在了哪里'), findsOneWidget);
-    await tester.tap(find.text('设置'));
+    await tester.tap(find.text('我的'));
     await tester.pumpAndSettle();
-    expect(find.text('我的账户'), findsNothing);
+    expect(find.text('账号与云同步'), findsOneWidget);
+    expect(find.text('登录后自动同步账本'), findsOneWidget);
     expect(find.text('分类管理'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('My budget edits this month after browsing another month', (
+    tester,
+  ) async {
+    final now = DateTime.now();
+    final previous = DateTime(now.year, now.month - 1);
+    final repository = MemoryRepository(
+      Ledger.empty().copyWith(
+        budgets: {monthKey(previous): 12345, monthKey(now): 45678},
+      ),
+    );
+    await tester.pumpWidget(DailyApp(home: LedgerHome(repository: repository)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('上个月'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('我的'));
+    await tester.pumpAndSettle();
+    expect(find.text('${now.month} 月 · ¥ 456.78'), findsOneWidget);
+    await tester.tap(find.text('生活预算'));
+    await tester.pumpAndSettle();
+    expect(find.text('${now.month} 月生活预算'), findsOneWidget);
+    await tester.enterText(find.byType(TextFormField), '789.10');
+    await tester.tap(find.text('保存预算'));
+    await tester.pumpAndSettle();
+    expect(repository.data.budgets[monthKey(now)], 78910);
+    expect(repository.data.budgets[monthKey(previous)], 12345);
+    expect(find.text('${now.month} 月 · ¥ 789.10'), findsOneWidget);
   });
 
   testWidgets(
@@ -254,7 +287,7 @@ void main() {
       await tester.tap(find.widgetWithText(FilledButton, '检查更新'));
       await tester.pumpAndSettle();
       expect(service.calls, 1);
-      expect(find.text('发现新版本 v0.4.1'), findsOneWidget);
+      expect(find.text('发现新版本 v0.4.2'), findsOneWidget);
       expect(find.text('到 GitHub 下载新版'), findsOneWidget);
     },
   );
@@ -417,7 +450,7 @@ void main() {
       });
     }
 
-    for (final tab in ['日常', '账单', '统计', '设置']) {
+    for (final tab in ['日常', '账单', '统计', '我的']) {
       await tester.tap(find.text(tab));
       await tester.pumpAndSettle();
       await capture('$tab-expanded');
@@ -499,7 +532,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      for (final tab in ['日常', '账单', '统计', '设置']) {
+      for (final tab in ['日常', '账单', '统计', '我的']) {
         await tester.tap(find.text(tab));
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull, reason: '$size $tab expanded');
@@ -507,7 +540,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull, reason: '$size $tab collapsed');
       }
-      for (final title in ['分类管理', '账号与云同步', '数据与备份', '检查更新']) {
+      for (final title in ['账号与云同步', '分类管理', '账单导入', '数据与备份', '检查更新']) {
         await tester.drag(find.byType(CustomScrollView), const Offset(0, 2000));
         await tester.pumpAndSettle();
         await Scrollable.ensureVisible(
@@ -541,7 +574,7 @@ void main() {
       DailyApp(home: LedgerHome(repository: MemoryRepository())),
     );
     await tester.pumpAndSettle();
-    for (final tab in ['日常', '账单', '统计', '设置']) {
+    for (final tab in ['日常', '账单', '统计', '我的']) {
       await tester.tap(find.text(tab));
       await tester.pumpAndSettle();
       final viewport = find.byType(CustomScrollView);
@@ -974,7 +1007,7 @@ void main() {
       await tester.tap(find.text('统计'));
       await tester.pumpAndSettle();
       expect(tester.widget<DockingEntryButton>(button).docked, isFalse);
-      await tester.tap(find.text('设置'));
+      await tester.tap(find.text('我的'));
       await tester.pumpAndSettle();
       expect(button, findsNothing);
       expect(tester.takeException(), isNull);

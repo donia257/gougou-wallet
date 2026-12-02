@@ -2,8 +2,8 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-const appVersion = '0.4.0';
-const appBuild = 12;
+const appVersion = '0.4.1';
+const appBuild = 13;
 const cardRadius = 22.0;
 const walletOverlay = SystemUiOverlayStyle(
   statusBarColor: Colors.transparent,
@@ -176,26 +176,45 @@ class WalletGlassSurface extends StatelessWidget {
 
 /// The expanded page introduction gives way to a centered, pinned brand header.
 class WalletSliverHeader extends StatelessWidget {
-  const WalletSliverHeader({super.key, required this.expanded});
+  const WalletSliverHeader({
+    super.key,
+    required this.expanded,
+    this.compact = false,
+  });
   final Widget expanded;
+  final bool compact;
 
-  static double expandedExtent(BuildContext context) {
+  static const compactTitleStyle = TextStyle(
+    fontFamily: 'DailySans',
+    fontFamilyFallback: ['DailyChinese'],
+    fontSize: 30,
+    height: 1.2,
+    fontWeight: FontWeight.w800,
+    color: ink,
+  );
+
+  static double expandedExtent(BuildContext context, {bool compact = false}) {
     final painter = TextPainter(
-      text: const TextSpan(
-        text: '每一笔，都有迹可循。',
-        style: TextStyle(
-          fontFamily: 'DailySans',
-          fontFamilyFallback: ['DailyChinese'],
-          fontSize: 25,
-          height: 1.4,
-          fontWeight: FontWeight.w700,
-        ),
-      ),
+      text: compact
+          ? const TextSpan(text: '我的', style: compactTitleStyle)
+          : const TextSpan(
+              text: '每一笔，都有迹可循。',
+              style: TextStyle(
+                fontFamily: 'DailySans',
+                fontFamilyFallback: ['DailyChinese'],
+                fontSize: 25,
+                height: 1.4,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
       textDirection: Directionality.of(context),
       textScaler: MediaQuery.textScalerOf(context),
     )..layout(maxWidth: MediaQuery.sizeOf(context).width - 44);
     final height = painter.height;
     painter.dispose();
+    if (compact) {
+      return (16 + height + 15).clamp(kToolbarHeight + 12, double.infinity);
+    }
     final monthHeight = MediaQuery.textScalerOf(context).scale(11) * 2.9;
     return 16 + (monthHeight > 48 ? monthHeight : 48) + 18 + height + 15;
   }
@@ -203,7 +222,7 @@ class WalletSliverHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final top = MediaQuery.paddingOf(context).top;
-    final height = expandedExtent(context);
+    final height = expandedExtent(context, compact: compact);
     return SliverAppBar(
       pinned: true,
       automaticallyImplyLeading: false,
@@ -223,7 +242,12 @@ class WalletSliverHeader extends StatelessWidget {
                 Positioned.fill(
                   child: WalletGlassSurface(
                     strength: progress,
-                    child: const SizedBox.expand(),
+                    child: compact
+                        ? ColoredBox(
+                            color: paper.withValues(alpha: 0.72 * progress),
+                            child: const SizedBox.expand(),
+                          )
+                        : const SizedBox.expand(),
                   ),
                 ),
                 Positioned(
