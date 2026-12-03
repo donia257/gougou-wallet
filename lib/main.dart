@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'backup_page.dart';
+import 'bill_calendar_page.dart';
 import 'bill_selection_page.dart';
 import 'category_page.dart';
 import 'cloud_page.dart';
@@ -21,6 +22,8 @@ import 'selection_ui.dart';
 import 'update_page.dart';
 import 'image_share_service.dart';
 import 'ocr_service.dart';
+import 'wallet_dashboard.dart';
+import 'wallet_overview.dart';
 
 final walletRouteObserver = RouteObserver<ModalRoute<dynamic>>();
 
@@ -122,7 +125,7 @@ class LedgerHome extends StatefulWidget {
 }
 
 class _LedgerHomeState extends State<LedgerHome>
-    with RouteAware, WidgetsBindingObserver {
+    with RouteAware, WidgetsBindingObserver, SingleTickerProviderStateMixin {
   late final repository = widget.repository ?? LedgerRepository();
   late final imageShares = widget.imageShares ?? ImageShareService();
   late final cloud = CloudSyncController(
@@ -145,8 +148,16 @@ class _LedgerHomeState extends State<LedgerHome>
   bool busy = false;
   bool loadFailed = false;
   int page = 0;
-  bool entryButtonDocked = false;
-  Timer? entryDockTimer;
+  late final tabMotion = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 185),
+    value: 1,
+  );
+  double tabDirection = 1;
+  DateTime billDay = dayStart(DateTime.now());
+  BillDayRequest? billRequest;
+  bool allBillDates = false;
+  bool billSearchOpen = false;
   DateTime month = DateTime(DateTime.now().year, DateTime.now().month);
   DateTimeRange? range;
   EntryType? filter;
@@ -215,7 +226,7 @@ class _LedgerHomeState extends State<LedgerHome>
       if (image.error != null || image.path == null) {
         showMessage(context, image.error ?? '分享图片无法读取，请重新分享');
       } else {
-        await editEntry(null, false, image.path);
+        await editEntry(null, sharedImagePath: image.path);
       }
     } on PlatformException catch (error) {
       if (mounted) showMessage(context, error.message ?? '读取分享图片失败，请重新分享');
@@ -236,24 +247,16 @@ class _LedgerHomeState extends State<LedgerHome>
     walletRouteObserver.unsubscribe(this);
     cloud.dispose();
     imageShares.dispose();
-    entryDockTimer?.cancel();
+    tabMotion.dispose();
     search.dispose();
     super.dispose();
   }
 
-  void restoreEntryButton() {
-    entryDockTimer?.cancel();
-    entryDockTimer = null;
-    entryButtonDocked = false;
-  }
-
-  void dockEntryButton() {
-    if (entryButtonDocked || page == 3) return;
-    setState(() => entryButtonDocked = true);
-    entryDockTimer?.cancel();
-    entryDockTimer = Timer(const Duration(seconds: 10), () {
-      if (mounted) setState(restoreEntryButton);
-    });
+  void selectTab(int next) {
+    if (next == page) return;
+    tabDirection = next > page ? 1 : -1;
+    setState(() => page = next);
+    if (!MediaQuery.disableAnimationsOf(context)) tabMotion.forward(from: 0);
   }
 
   Future<void> load() async {
@@ -380,10 +383,10 @@ class _LedgerHomeState extends State<LedgerHome>
     }
   }
 
-  Future<void> selectBills(LedgerEntry first) async {
+  Future<void> selectBills(LedgerEntry first, List<LedgerEntry> visible) async {
     if (busy || ledger == null) return;
     final initialLedger = ledger!;
-    final entries = filteredEntries;
+    final entries = visible;
     if (!entries.any((entry) => entry.id == first.id)) return;
     final count = await Navigator.of(context).push<int>(
       MaterialPageRoute(
@@ -411,35 +414,44 @@ class _LedgerHomeState extends State<LedgerHome>
     ),
   );
 
-  Future<void> editEntry([
-    LedgerEntry? entry,
+  Future<void> editEntry(
+    LedgerEntry? entry, {
     bool copy = false,
     String? sharedImagePath,
-  ]) async {
+    bool startWithReceipt = false,
+  }) async {
     if (busy) return;
-    setState(restoreEntryButton);
+    final fromBills = page == 1;
+    final originalDay = billDay;
+    DateTime? savedDay;
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (context) => EntryEditor(
           ledger: ledger!,
           entry: entry,
           copy: copy,
+          initialDate: fromBills ? originalDay : null,
+          startWithReceipt: startWithReceipt,
           initialImagePath: sharedImagePath,
           ocrService: widget.ocrService,
           onScanningChanged: (scanning) {
             scansInProgress += scanning ? 1 : -1;
             if (!scanning && mounted) checkSharedImage();
           },
-          onSave: (value) => commit(
-            ledger!.copyWith(
-              lastAccountId: value.accountId,
-              entries: [
-                ...ledger!.entries.where((e) => e.id != value.id),
-                value,
-              ],
-            ),
-          ),
-          onCopy: entry == null ? null : () => editEntry(entry, true),
+          onSave: (value) async {
+            final success = await commit(
+              ledger!.copyWith(
+                lastAccountId: value.accountId,
+                entries: [
+                  ...ledger!.entries.where((e) => e.id != value.id),
+                  value,
+                ],
+              ),
+            );
+            if (success) savedDay = value.date;
+            return success;
+          },
+          onCopy: entry == null ? null : () => editEntry(entry, copy: true),
           onDelete: entry == null
               ? null
               : () async {
@@ -458,6 +470,12 @@ class _LedgerHomeState extends State<LedgerHome>
         ),
       ),
     );
+    if (mounted && fromBills) {
+      setState(() {
+        if (savedDay != null) resetBillFilters();
+        billRequest = BillDayRequest(savedDay ?? originalDay);
+      });
+    }
   }
 
   Future<void> openBackup() => Navigator.of(context).push(
@@ -497,10 +515,6 @@ class _LedgerHomeState extends State<LedgerHome>
     await commit(ledger!.copyWith(budgets: budgets));
   }
 
-  List<LedgerEntry> get monthlyEntries => ledger!.selectEntries(
-    start: month,
-    end: DateTime(month.year, month.month + 1, 0),
-  );
   List<LedgerEntry> get filteredEntries => ledger!.selectEntries(
     start: range?.start ?? DateTime(1900),
     end: range?.end ?? DateTime(2100, 12, 31),
@@ -509,21 +523,35 @@ class _LedgerHomeState extends State<LedgerHome>
     categoryId: filterCategory,
     query: search.text,
   );
-  void clearFilters() => setState(() {
+  void clearFilters() => setState(resetBillFilters);
+
+  void resetBillFilters() {
     range = null;
+    allBillDates = false;
     filter = null;
     filterAccount = null;
     filterCategory = null;
     search.clear();
-  });
+    billSearchOpen = false;
+  }
 
   Future<void> pickRange() async {
     final selected = await showWalletDateSheet(
       context,
-      initial: range ?? walletAllDates(),
+      initial:
+          range ??
+          (allBillDates
+              ? walletAllDates()
+              : DateTimeRange(
+                  start: DateTime(billDay.year, billDay.month),
+                  end: DateTime(billDay.year, billDay.month + 1, 0),
+                )),
     );
     if (selected != null && mounted) {
-      setState(() => range = isWalletAllDates(selected) ? null : selected);
+      setState(() {
+        allBillDates = isWalletAllDates(selected);
+        range = allBillDates ? null : selected;
+      });
     }
   }
 
@@ -562,482 +590,131 @@ class _LedgerHomeState extends State<LedgerHome>
         ),
       );
     }
-    final isMyPage = page == 3;
-    final bills = page == 1 ? filteredEntries : <LedgerEntry>[];
-    final rows = groupedRows(bills);
+    final data = ledger!;
+    final motion = tabMotion.drive(CurveTween(curve: Curves.easeOutCubic));
     return Scaffold(
-      extendBody: true,
       body: AnnotatedRegion<SystemUiOverlayStyle>(
         value: walletOverlay,
-        child: Column(
-          children: [
-            Expanded(
-              child: NotificationListener<ScrollUpdateNotification>(
-                onNotification: (notification) {
-                  if (notification.depth == 0 &&
-                      notification.dragDetails != null &&
-                      (notification.scrollDelta ?? 0).abs() > 0.5 &&
-                      !entryButtonDocked) {
-                    dockEntryButton();
-                  }
-                  return false;
-                },
-                child: CustomScrollView(
-                  key: ValueKey(page),
-                  slivers: [
-                    WalletSliverHeader(
-                      expanded: isMyPage ? const MyPageTitle() : header(),
-                      compact: isMyPage,
-                    ),
-                    if (busy)
-                      const SliverToBoxAdapter(
-                        child: LinearProgressIndicator(minHeight: 2),
-                      ),
-                    SliverPadding(
-                      padding: EdgeInsets.fromLTRB(
-                        22,
-                        isMyPage ? 12 : 24,
-                        22,
-                        0,
-                      ),
-                      sliver: SliverList.list(
-                        children: switch (page) {
-                          0 => homeContent(),
-                          1 => billControls(bills),
-                          2 => statsContent(monthlyEntries),
-                          _ => [myContent()],
-                        },
+        child: SafeArea(
+          bottom: false,
+          child: Column(
+            children: [
+              if (busy) const LinearProgressIndicator(minHeight: 2),
+              Expanded(
+                child: FadeTransition(
+                  opacity: motion.drive(Tween(begin: .72, end: 1.0)),
+                  child: SlideTransition(
+                    position: motion.drive(
+                      Tween(
+                        begin: Offset(.026 * tabDirection, 0),
+                        end: Offset.zero,
                       ),
                     ),
-                    if (page == 1)
-                      SliverPadding(
-                        padding: const EdgeInsets.symmetric(horizontal: 22),
-                        sliver: rows.isEmpty
-                            ? SliverToBoxAdapter(
-                                child: emptyState('这里还没有账单', '试试调整日期或筛选条件。'),
-                              )
-                            : SliverList.builder(
-                                itemCount: rows.length,
-                                itemBuilder: (context, index) =>
-                                    rows[index] is DaySummary
-                                    ? dayHeader(rows[index] as DaySummary)
-                                    : entryTile(
-                                        rows[index] as LedgerEntry,
-                                        last:
-                                            index == rows.length - 1 ||
-                                            rows[index + 1] is DaySummary,
-                                      ),
-                              ),
-                      ),
-                    SliverLayoutBuilder(
-                      builder: (context, constraints) {
-                        final remaining =
-                            constraints.viewportMainAxisExtent -
-                            constraints.precedingScrollExtent +
-                            WalletSliverHeader.expandedExtent(
-                              context,
-                              compact: isMyPage,
-                            ) -
-                            kToolbarHeight;
-                        return SliverToBoxAdapter(
-                          child: SizedBox(
-                            height: remaining > 110 ? remaining : 110,
+                    child: IndexedStack(
+                      index: page,
+                      sizing: StackFit.expand,
+                      children: [
+                        WalletDayPage(
+                          ledger: data,
+                          onDay: (day) => openBills(day),
+                          onReceipt: busy
+                              ? null
+                              : () => editEntry(null, startWithReceipt: true),
+                          onEdit: busy ? null : (entry) => editEntry(entry),
+                          onBudget: busy
+                              ? null
+                              : () => setBudget(forMonth: DateTime.now()),
+                        ),
+                        BillCalendarPage(
+                          ledger: data,
+                          entries: filteredEntries,
+                          filters: billControls,
+                          range: range,
+                          allDates: allBillDates,
+                          request: billRequest,
+                          onDateChanged: (date) => billDay = date,
+                          onBrowseMonth: () {
+                            if (range != null || allBillDates) {
+                              setState(() {
+                                range = null;
+                                allBillDates = false;
+                              });
+                            }
+                          },
+                          onEdit: busy ? null : (entry) => editEntry(entry),
+                          onSelect: busy ? null : selectBills,
+                        ),
+                        WalletStatsPage(
+                          ledger: data,
+                          month: month,
+                          onMonthStep: (step) => setState(
+                            () => month = DateTime(
+                              month.year,
+                              month.month + step,
+                            ),
                           ),
-                        );
-                      },
+                          onPickMonth: pickStatisticsMonth,
+                          onCategory: openCategoryBills,
+                          onDay: (day) => openBills(day),
+                          onBudget: busy ? null : setBudget,
+                        ),
+                        Column(
+                          children: [
+                            const WalletTitleBar(title: '我的'),
+                            Expanded(
+                              child: ListView(
+                                padding: const EdgeInsets.all(walletHSpace),
+                                children: [myContent()],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
                     ),
-                  ],
+                  ),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
-      floatingActionButton: isMyPage
-          ? null
-          : DockingEntryButton(
-              docked: entryButtonDocked,
-              onPressed: busy ? null : () => editEntry(),
-            ),
-      bottomNavigationBar: WalletGlassSurface(
-        bottom: true,
-        child: NavigationBar(
-          selectedIndex: page,
-          onDestinationSelected: (value) => setState(() {
-            page = value;
-            restoreEntryButton();
-          }),
-          backgroundColor: Colors.transparent,
-          surfaceTintColor: Colors.transparent,
-          elevation: 0,
-          indicatorColor: greenSelection,
-          destinations: const [
-            NavigationDestination(
-              icon: Icon(Icons.cottage_outlined),
-              label: '日常',
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.receipt_long_outlined),
-              label: '账单',
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.donut_small_outlined),
-              label: '统计',
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.person_outline_rounded),
-              selectedIcon: Icon(Icons.person_rounded),
-              label: '我的',
-            ),
-          ],
-        ),
+      bottomNavigationBar: WalletTabBar(
+        index: page,
+        onSelect: selectTab,
+        onAdd: busy ? null : () => editEntry(null),
       ),
     );
   }
 
-  Widget header() => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Row(
-        children: [
-          ClipRRect(
-            borderRadius: BorderRadius.circular(10),
-            child: Image.asset(
-              'assets/brand/wangwang-wallet-logo.png',
-              width: 36,
-              height: 36,
-            ),
-          ),
-          const SizedBox(width: 8),
-          const Expanded(
-            child: Text(
-              '汪汪钱包',
-              style: TextStyle(color: forest, fontWeight: FontWeight.w700),
-            ),
-          ),
-          if (page != 1)
-            DecoratedBox(
-              decoration: BoxDecoration(
-                color: surfaceCard,
-                borderRadius: BorderRadius.circular(18),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  IconButton(
-                    tooltip: '上个月',
-                    icon: const Icon(Icons.chevron_left),
-                    onPressed: month.year == 1900 && month.month == 1
-                        ? null
-                        : () => setState(() {
-                            month = DateTime(month.year, month.month - 1);
-                            range = null;
-                          }),
-                  ),
-                  InkWell(
-                    borderRadius: BorderRadius.circular(12),
-                    onTap: () async {
-                      final selected = await walletSheet<DateTime>(
-                        context,
-                        WalletMonthSheet(initial: month),
-                      );
-                      if (selected != null && mounted) {
-                        setState(() {
-                          month = selected;
-                          range = null;
-                        });
-                      }
-                    },
-                    child: Tooltip(
-                      message: '选择月份',
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          vertical: 8,
-                          horizontal: 2,
-                        ),
-                        child: Text(
-                          '${month.year}\n${month.month} 月',
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(
-                            fontSize: 11,
-                            color: forest,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: '下个月',
-                    icon: const Icon(Icons.chevron_right),
-                    onPressed: month.year == 2100 && month.month == 12
-                        ? null
-                        : () => setState(() {
-                            month = DateTime(month.year, month.month + 1);
-                            range = null;
-                          }),
-                  ),
-                ],
-              ),
-            ),
-        ],
-      ),
-      const SizedBox(height: 18),
-      Text(
-        ['把日子，慢慢记好。', '每一笔，都有迹可循。', '看见生活的去向。'][page],
-        style: const TextStyle(
-          fontSize: 25,
-          height: 1.4,
-          fontWeight: FontWeight.w700,
-          color: ink,
-        ),
-      ),
-    ],
-  );
-
-  List<Widget> homeContent() {
-    final expense = ledger!.total(EntryType.expense, month);
-    final income = ledger!.total(EntryType.income, month);
-    return [
-      Container(
-        padding: const EdgeInsets.all(24),
-        decoration: BoxDecoration(
-          color: forest,
-          borderRadius: BorderRadius.circular(28),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              '这个月，花了多少',
-              style: TextStyle(color: Color(0xFFD9E7CD), fontSize: 13),
-            ),
-            const SizedBox(height: 14),
-            FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Text(
-                '¥ ${money(expense)}',
-                style: const TextStyle(
-                  fontSize: 42,
-                  fontWeight: FontWeight.w600,
-                  color: Colors.white,
-                ),
-              ),
-            ),
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 20),
-              child: Divider(color: Color(0xFF55796A), height: 1),
-            ),
-            Row(
-              children: [
-                Expanded(child: summary('月收入', income)),
-                Expanded(child: summary('月结余', income - expense)),
-              ],
-            ),
-          ],
-        ),
-      ),
-      const SizedBox(height: 16),
-      budgetCard(),
-      const SizedBox(height: 20),
-      sectionTitle('本月足迹', action: '查看账单', onTap: () => openBills()),
-      const SizedBox(height: 8),
-      dailyOverview(),
-    ];
+  Future<void> pickStatisticsMonth() async {
+    final selected = await walletSheet<DateTime>(
+      context,
+      WalletMonthSheet(initial: month),
+    );
+    if (selected != null && mounted) setState(() => month = selected);
   }
 
-  void openBills({DateTime? day}) => setState(() {
-    range = DateTimeRange(
+  void openBills(DateTime day, {String? expenseCategory}) {
+    setState(() {
+      resetBillFilters();
+      filter = expenseCategory == null ? null : EntryType.expense;
+      filterCategory = expenseCategory;
+      billRequest = BillDayRequest(day);
+    });
+    selectTab(1);
+  }
+
+  void openCategoryBills(String category) {
+    final entries = ledger!.selectEntries(
       start: month,
       end: DateTime(month.year, month.month + 1, 0),
+      type: EntryType.expense,
+      categoryId: category,
     );
-    filter = null;
-    filterAccount = null;
-    filterCategory = null;
-    search.clear();
-    if (day != null) range = DateTimeRange(start: day, end: day);
-    page = 1;
-    restoreEntryButton();
-  });
-
-  Widget dailyOverview() {
-    final entries = monthlyEntries;
-    final days = entries.map((e) => dayKey(e.date)).toSet().length;
-    final now = DateTime.now();
-    final currentMonth = monthKey(month) == monthKey(now);
-    final today = entries.where((e) => dayKey(e.date) == dayKey(now)).toList();
-    final todayExpense = today
-        .where((e) => e.type == EntryType.expense)
-        .fold(0, (sum, e) => sum + e.cents);
-    return panel(
-      Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Icon(Icons.spa_outlined, color: forest, size: 28),
-            const SizedBox(height: 14),
-            Text(
-              entries.isEmpty ? '从今天的第一笔开始' : '已记下 $days 天的生活',
-              style: const TextStyle(
-                color: ink,
-                fontSize: 18,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              entries.isEmpty
-                  ? '一顿早餐，一次出行，都值得被认真记录。'
-                  : '这个月共记录 ${entries.length} 笔，慢慢积累自己的生活足迹。',
-              style: const TextStyle(color: muted, fontSize: 12, height: 1.7),
-            ),
-            if (currentMonth) ...[
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 16),
-                child: Divider(height: 1, color: paper),
-              ),
-              Text(
-                '今日支出  ¥ ${money(todayExpense)}',
-                style: const TextStyle(
-                  color: forest,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                today.isEmpty
-                    ? '今天还没有记录，随时记下一笔。'
-                    : '今天记录了 ${today.length} 笔收支与转账。',
-                style: const TextStyle(color: muted, fontSize: 12),
-              ),
-              const SizedBox(height: 8),
-              TextButton.icon(
-                onPressed: () => openBills(day: dayStart(now)),
-                icon: const Icon(Icons.arrow_forward_rounded, size: 18),
-                label: const Text('查看今日账单'),
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
+    openBills(entries.firstOrNull?.date ?? month, expenseCategory: category);
   }
 
-  Widget summary(String label, int value) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Text(
-        label,
-        style: const TextStyle(color: Color(0xFFD9E7CD), fontSize: 12),
-      ),
-      const SizedBox(height: 6),
-      FittedBox(
-        fit: BoxFit.scaleDown,
-        child: Text(
-          '¥ ${money(value)}',
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 20,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-      ),
-    ],
-  );
-
-  Widget budgetCard() {
-    final budget = ledger!.budgets[monthKey(month)];
-    final expense = ledger!.total(EntryType.expense, month);
-    final days = budgetDaysRemaining(month, DateTime.now());
-    final allowance = budget == null
-        ? 0
-        : dailyDisposableCents(budget, expense, days);
-    return panel(
-      InkWell(
-        onTap: busy ? null : setBudget,
-        child: Padding(
-          padding: const EdgeInsets.all(18),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Row(
-                children: [
-                  Icon(Icons.track_changes_rounded, color: forest, size: 20),
-                  SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      '生活预算',
-                      style: TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                  ),
-                  Icon(Icons.chevron_right, color: muted),
-                ],
-              ),
-              const SizedBox(height: 12),
-              if (budget == null)
-                const Text(
-                  '给这个月的生活，留一点计划。',
-                  style: TextStyle(color: muted, fontSize: 12),
-                )
-              else ...[
-                LinearProgressIndicator(
-                  value: (expense / budget).clamp(0.0, 1.0),
-                  minHeight: 6,
-                  borderRadius: BorderRadius.circular(8),
-                  color: expense > budget ? coral : forest,
-                  backgroundColor: paper,
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  '${expense > budget ? '已超出' : '还可用'} ¥ ${money((budget - expense).abs())}  /  预算 ¥ ${money(budget)}',
-                  style: TextStyle(
-                    color: expense > budget ? coral : muted,
-                    fontSize: 12,
-                  ),
-                ),
-                const SizedBox(height: 14),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: paper,
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        days == 0 ? '这个月已结束' : '日均可支配  ¥ ${money(allowance)}',
-                        style: const TextStyle(
-                          color: forest,
-                          fontSize: 16,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      const SizedBox(height: 5),
-                      Text(
-                        days == 0
-                            ? '历史月份保留收支与预算小结'
-                            : '${monthKey(month) == monthKey(DateTime.now()) ? '本月剩余 $days 天（含今天）' : '全月 $days 天'} · 按还可用金额计算${expense > budget ? '，当前已超支' : ''}',
-                        style: const TextStyle(
-                          color: muted,
-                          fontSize: 11,
-                          height: 1.6,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  List<Widget> billControls(List<LedgerEntry> bills) {
+  Widget billControls(List<LedgerEntry> bills) {
     final income = bills
         .where((e) => e.type == EntryType.income)
         .fold(0, (sum, e) => sum + e.cents);
@@ -1116,17 +793,16 @@ class _LedgerHomeState extends State<LedgerHome>
       }
     }
 
-    return [
-      TextField(
-        controller: search,
-        decoration: const InputDecoration(
-          hintText: '搜索备注、分类或账户',
-          prefixIcon: Icon(Icons.search_rounded),
-        ),
-        onChanged: (_) => setState(() {}),
-      ),
-      const SizedBox(height: 12),
-      panel(
+    final active =
+        range != null ||
+        allBillDates ||
+        filter != null ||
+        filterAccount != null ||
+        filterCategory != null ||
+        search.text.isNotEmpty;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
         Row(
           key: const ValueKey('bill-filter-bar'),
           children: [
@@ -1135,26 +811,13 @@ class _LedgerHomeState extends State<LedgerHome>
                 label: '类型',
                 value: filter == null
                     ? '全部类型'
-                    : {
-                        'expense': '支出',
-                        'income': '收入',
-                        'transfer': '转账',
-                      }[filter!.name]!,
+                    : switch (filter!) {
+                        EntryType.expense => '支出',
+                        EntryType.income => '收入',
+                        EntryType.transfer => '转账',
+                      },
                 active: filter != null,
                 onTap: pickType,
-              ),
-            ),
-            Expanded(
-              child: WalletFilterCell(
-                label: '日期',
-                detail: range == null
-                    ? '全部日期'
-                    : '${dayKey(range!.start)} 至 ${dayKey(range!.end)}',
-                value: range == null
-                    ? '全部日期'
-                    : walletRangeLabel(range!, DateTime.now()),
-                active: range != null,
-                onTap: pickRange,
               ),
             ),
             Expanded(
@@ -1179,209 +842,69 @@ class _LedgerHomeState extends State<LedgerHome>
             ),
           ],
         ),
-      ),
-      Align(
-        alignment: Alignment.centerRight,
-        child: TextButton.icon(
-          onPressed: clearFilters,
-          icon: const Icon(Icons.restart_alt_rounded, size: 16),
-          label: const Text('清除筛选'),
-        ),
-      ),
-      const SizedBox(height: 8),
-      Text(
-        '共 ${bills.length} 笔',
-        style: const TextStyle(color: ink, fontWeight: FontWeight.w600),
-      ),
-      const SizedBox(height: 8),
-      Text(
-        '支出 ¥ ${money(expense)}  ·  收入 ¥ ${money(income)}\n结余 ¥ ${money(income - expense)}',
-        style: const TextStyle(color: muted, fontSize: 12, height: 1.8),
-      ),
-      const SizedBox(height: 14),
-    ];
-  }
-
-  List<Widget> statsContent(List<LedgerEntry> monthly) {
-    final expenses = monthly.where((e) => e.type == EntryType.expense);
-    final total = expenses.fold(0, (sum, e) => sum + e.cents);
-    final totals = <String, int>{};
-    final daily = <int, int>{};
-    for (final entry in expenses) {
-      totals.update(
-        entry.category,
-        (value) => value + entry.cents,
-        ifAbsent: () => entry.cents,
-      );
-      daily.update(
-        entry.date.day,
-        (value) => value + entry.cents,
-        ifAbsent: () => entry.cents,
-      );
-    }
-    final ranking = totals.entries.toList()
-      ..sort((a, b) => b.value.compareTo(a.value));
-    final maxDay = daily.values.fold(
-      1,
-      (value, next) => next > value ? next : value,
-    );
-    return [
-      panel(
-        Padding(
-          padding: const EdgeInsets.all(22),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text('本月支出', style: TextStyle(color: muted, fontSize: 12)),
-              const SizedBox(height: 10),
-              FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Text(
-                  '¥ ${money(total)}',
-                  style: const TextStyle(
-                    fontSize: 30,
-                    fontWeight: FontWeight.w700,
-                    color: forest,
-                  ),
-                ),
+        Row(
+          children: [
+            Expanded(
+              child: WalletFilterCell(
+                key: const ValueKey('bill-date-filter'),
+                label: '日期',
+                value: allBillDates
+                    ? '全部日期'
+                    : range == null
+                    ? '本月'
+                    : walletRangeLabel(range!, DateTime.now()),
+                active: range != null || allBillDates,
+                onTap: pickRange,
               ),
-            ],
-          ),
-        ),
-      ),
-      const SizedBox(height: 22),
-      sectionTitle('每日支出趋势'),
-      const Padding(
-        padding: EdgeInsets.symmetric(vertical: 8),
-        child: Text(
-          '左右滑动，点击日期查看当天支出',
-          style: TextStyle(color: muted, fontSize: 12),
-        ),
-      ),
-      panel(
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                for (
-                  var day = 1;
-                  day <= DateTime(month.year, month.month + 1, 0).day;
-                  day++
-                )
-                  Semantics(
-                    label:
-                        '${month.month} 月 $day 日，支出 ${money(daily[day] ?? 0)} 元',
-                    button: true,
-                    child: InkWell(
-                      onTap: () => setState(() {
-                        final date = DateTime(month.year, month.month, day);
-                        range = DateTimeRange(start: date, end: date);
-                        filter = EntryType.expense;
-                        filterAccount = null;
-                        filterCategory = null;
-                        search.clear();
-                        page = 1;
-                        restoreEntryButton();
-                      }),
-                      child: SizedBox(
-                        width: 34,
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.end,
-                          children: [
-                            SizedBox(
-                              height: 88,
-                              child: Align(
-                                alignment: Alignment.bottomCenter,
-                                child: Container(
-                                  width: 16,
-                                  height: 3 + 80 * (daily[day] ?? 0) / maxDay,
-                                  decoration: BoxDecoration(
-                                    color: daily.containsKey(day)
-                                        ? forest
-                                        : greenSurface,
-                                    borderRadius: BorderRadius.circular(4),
-                                  ),
-                                ),
-                              ),
-                            ),
-                            const SizedBox(height: 8),
-                            Text(
-                              '$day',
-                              style: const TextStyle(
-                                fontSize: 11,
-                                color: muted,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
             ),
-          ),
+            if (active)
+              TextButton(onPressed: clearFilters, child: const Text('清除筛选')),
+            IconButton(
+              key: const ValueKey('bill-search-toggle'),
+              tooltip: billSearchOpen ? '关闭搜索' : '搜索账单',
+              onPressed: () => setState(() {
+                billSearchOpen = !billSearchOpen;
+                if (!billSearchOpen) search.clear();
+              }),
+              icon: Icon(
+                billSearchOpen ? Icons.close_rounded : Icons.search_rounded,
+                size: 20,
+              ),
+            ),
+          ],
         ),
-      ),
-      const SizedBox(height: 24),
-      sectionTitle('钱花在了哪里'),
-      const SizedBox(height: 12),
-      if (ranking.isEmpty)
-        emptyState('等生活积累一点', '记下支出后，这里会展示分类占比与排行。')
-      else
-        panel(
+        if (billSearchOpen)
           Padding(
-            padding: const EdgeInsets.all(18),
-            child: Column(
-              children: ranking.map((item) {
-                final category = ledger!.categoryById(item.key);
-                return Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 12),
-                  child: Column(
-                    children: [
-                      Row(
-                        children: [
-                          Icon(
-                            categoryIcon(category.icon),
-                            size: 20,
-                            color: forest,
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(child: Text(category.name)),
-                          Text(
-                            '¥ ${money(item.value)}',
-                            style: const TextStyle(fontWeight: FontWeight.w600),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 10),
-                      LinearProgressIndicator(
-                        value: item.value / total,
-                        color: forest,
-                        backgroundColor: paper,
-                        minHeight: 6,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      const SizedBox(height: 4),
-                      Align(
-                        alignment: Alignment.centerRight,
-                        child: Text(
-                          '${(item.value * 100 / total).toStringAsFixed(1)}%',
-                          style: const TextStyle(color: muted, fontSize: 11),
-                        ),
-                      ),
-                    ],
-                  ),
-                );
-              }).toList(),
+            padding: const EdgeInsets.only(bottom: 8),
+            child: TextField(
+              controller: search,
+              decoration: const InputDecoration(
+                hintText: '搜索备注、分类或账户',
+                prefixIcon: Icon(Icons.search_rounded),
+              ),
+              onChanged: (_) => setState(() {}),
             ),
           ),
+        Wrap(
+          spacing: 8,
+          runSpacing: 2,
+          children: [
+            Text(
+              '共 ${bills.length} 笔',
+              style: const TextStyle(
+                color: ink,
+                fontWeight: FontWeight.w700,
+                fontSize: 12,
+              ),
+            ),
+            Text(
+              '支出 ${yuan(expense)} · 收入 ${yuan(income)}',
+              style: const TextStyle(color: muted, fontSize: 11),
+            ),
+          ],
         ),
-      const SizedBox(height: 20),
-      budgetCard(),
-    ];
+      ],
+    );
   }
 
   Widget myContent() {
@@ -1420,127 +943,6 @@ class _LedgerHomeState extends State<LedgerHome>
       ),
     );
   }
-
-  Widget dayHeader(DaySummary summary) {
-    final now = DateTime.now();
-    final date = summary.date;
-    final title = dayKey(date) == dayKey(now)
-        ? '今天'
-        : dayKey(date) == dayKey(now.subtract(const Duration(days: 1)))
-        ? '昨天'
-        : '${date.year == now.year ? '' : '${date.year} 年 '}${dayLabel(date)}';
-    return Padding(
-      key: ValueKey('day-${dayKey(date)}'),
-      padding: const EdgeInsets.only(top: 14),
-      child: Material(
-        color: surfaceCard,
-        borderRadius: const BorderRadius.vertical(
-          top: Radius.circular(cardRadius),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 10),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                title,
-                style: const TextStyle(
-                  color: ink,
-                  fontWeight: FontWeight.w700,
-                  fontSize: 13,
-                ),
-              ),
-              const SizedBox(height: 5),
-              Text(
-                '支出 ${money(summary.expense)} · 收入 ${money(summary.income)}',
-                style: const TextStyle(color: muted, fontSize: 11),
-              ),
-              const SizedBox(height: 10),
-              const Divider(height: 1, color: paper),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget entryTile(LedgerEntry entry, {bool last = false}) {
-    final label = ledger!.categoryName(entry);
-    final icon = entry.type == EntryType.transfer
-        ? '转账'
-        : ledger!.categoryById(entry.category).icon;
-    final income = entry.type == EntryType.income;
-    final transfer = entry.type == EntryType.transfer;
-    return Material(
-      key: ValueKey('entry-${entry.id}'),
-      color: surfaceCard,
-      borderRadius: BorderRadius.vertical(
-        bottom: Radius.circular(last ? cardRadius : 0),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: ListTile(
-        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-        leading: Container(
-          width: 40,
-          height: 40,
-          decoration: BoxDecoration(
-            color: greenSurface,
-            borderRadius: BorderRadius.circular(13),
-          ),
-          child: Icon(categoryIcon(icon), size: 22, color: forest),
-        ),
-        title: Text(
-          entry.note.isEmpty ? label : entry.note,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-        ),
-        subtitle: Text(
-          '${timeLabel(entry.date)} · $label · ${ledger!.accountName(entry.accountId)}'
-          '${transfer ? ' → ${ledger!.accountName(entry.toAccountId!)}' : ''}',
-          maxLines: 2,
-          style: const TextStyle(fontSize: 11, color: muted),
-        ),
-        trailing: Text(
-          '${transfer
-              ? ''
-              : income
-              ? '+'
-              : '−'}${money(entry.cents)}',
-          style: TextStyle(
-            fontSize: 15,
-            fontWeight: FontWeight.w600,
-            color: income ? forest : ink,
-          ),
-        ),
-        onTap: busy ? null : () => editEntry(entry),
-        onLongPress: busy ? null : () => selectBills(entry),
-      ),
-    );
-  }
-}
-
-class DaySummary {
-  DaySummary(this.date);
-  final DateTime date;
-  int expense = 0;
-  int income = 0;
-}
-
-List<Object> groupedRows(List<LedgerEntry> entries) {
-  final result = <Object>[];
-  DaySummary? current;
-  for (final entry in entries) {
-    if (current == null || dayKey(current.date) != dayKey(entry.date)) {
-      current = DaySummary(dayStart(entry.date));
-      result.add(current);
-    }
-    if (entry.type == EntryType.expense) current.expense += entry.cents;
-    if (entry.type == EntryType.income) current.income += entry.cents;
-    result.add(entry);
-  }
-  return result;
 }
 
 class BudgetDialog extends StatefulWidget {

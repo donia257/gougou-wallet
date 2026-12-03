@@ -35,6 +35,18 @@ class OcrService {
         document.lines.every((l) => l.text.trim().isEmpty)) {
       throw const FormatException('未识别到文字，请选择清晰的支付截图或小票');
     }
+    final source = File(path);
+    try {
+      if (await source.length() <= maxImportBytes) {
+        return OcrDocument(
+          document.text,
+          document.lines,
+          preview: await source.readAsBytes(),
+        );
+      }
+    } on FileSystemException {
+      // Recognition can still be reviewed if the temporary image is unavailable.
+    }
     return document;
   }
 }

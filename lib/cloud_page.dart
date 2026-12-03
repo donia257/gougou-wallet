@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'cloud_sync.dart';
 import 'ledger.dart';
 import 'ui.dart';
+import 'wallet_overview.dart';
 
 class CloudPage extends StatefulWidget {
   const CloudPage({super.key, required this.sync});
@@ -13,7 +14,8 @@ class CloudPage extends StatefulWidget {
 }
 
 class _CloudPageState extends State<CloudPage> {
-  final _form = GlobalKey<FormState>();
+  var _form = GlobalKey<FormState>();
+  bool? _submittingMode;
   final _name = TextEditingController();
   final _password = TextEditingController();
   bool _creating = false;
@@ -30,7 +32,10 @@ class _CloudPageState extends State<CloudPage> {
 
   void _fillBoundName() {
     final name = sync.username;
-    if (name != null && _name.text != name) _name.text = name;
+    if (name != null) {
+      if (_name.text != name) _name.text = name;
+      _creating = false;
+    }
   }
 
   @override
@@ -44,6 +49,7 @@ class _CloudPageState extends State<CloudPage> {
   Future<void> _submit() async {
     if (!(_form.currentState?.validate() ?? false)) return;
     FocusScope.of(context).unfocus();
+    setState(() => _submittingMode = _creating);
     await sync.signIn(
       _name.text.trim().toLowerCase(),
       _password.text,
@@ -61,95 +67,280 @@ class _CloudPageState extends State<CloudPage> {
     if (confirmed && mounted) await sync.sync(preferLocal: keepLocal);
   }
 
+  void _changeMode(bool creating) {
+    if (creating == _creating || sync.working) return;
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _creating = creating;
+      _obscured = true;
+      _password.clear();
+      _form = GlobalKey<FormState>();
+      _submittingMode = null;
+    });
+  }
+
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('账号与云同步')),
-    body: SafeArea(
-      child: ListenableBuilder(
-        listenable: sync,
-        builder: (context, _) => ListView(
-          padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
-          children: [
-            panel(
-              Padding(
-                padding: const EdgeInsets.all(20),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Icon(
-                          sync.signedIn
-                              ? Icons.cloud_done_outlined
-                              : Icons.cloud_outlined,
-                          color: forest,
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Semantics(
-                            liveRegion: true,
-                            child: Text(
-                              sync.status,
-                              style: Theme.of(context).textTheme.titleMedium,
-                            ),
-                          ),
-                        ),
-                      ],
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: sync,
+    builder: (context, _) {
+      final signedIn = sync.signedIn;
+      return Scaffold(
+        appBar: AppBar(
+          centerTitle: false,
+          title: Text(signedIn ? '账号与云同步' : '账号'),
+        ),
+        body: SafeArea(
+          top: false,
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+            children: [
+              if (signedIn)
+                _account()
+              else if (sync.ready)
+                ..._login()
+              else
+                Semantics(liveRegion: true, child: Text(sync.status)),
+              if (sync.working) ...[
+                const SizedBox(height: 12),
+                const LinearProgressIndicator(semanticsLabel: '正在处理'),
+              ],
+            ],
+          ),
+        ),
+      );
+    },
+  );
+
+  List<Widget> _login() {
+    final reduced = MediaQuery.disableAnimationsOf(context);
+    return [
+      if (sync.username == null) ...[
+        Container(
+          height: 49,
+          padding: const EdgeInsets.all(3),
+          decoration: BoxDecoration(
+            border: Border.all(color: walletLine),
+            color: greenSurface,
+            borderRadius: BorderRadius.circular(9),
+          ),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              AnimatedAlign(
+                duration: reduced
+                    ? Duration.zero
+                    : const Duration(milliseconds: 175),
+                curve: Curves.easeOutCubic,
+                alignment: _creating
+                    ? Alignment.centerRight
+                    : Alignment.centerLeft,
+                child: FractionallySizedBox(
+                  widthFactor: .5,
+                  heightFactor: 1,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: forest,
+                      borderRadius: BorderRadius.circular(6),
                     ),
-                    if (sync.signedIn) ...[
-                      const SizedBox(height: 12),
-                      Text('账号  ${sync.username}'),
-                      if (sync.completedAt case final last?)
-                        Text('上次同步  ${dayKey(last)} ${timeLabel(last)}'),
-                      if (sync.message != null && sync.conflict != null)
-                        Text(sync.message!),
-                      const SizedBox(height: 16),
-                      if (sync.conflict case final conflict?) ...[
-                        Text(
-                          '本机有 ${conflict.local.entries.length} 笔账单，'
-                          '云端有 ${conflict.remote.ledger!.entries.length} 笔。'
-                          '请选择保留哪一份账本。可在「数据与备份」查看替换前的快照。',
-                        ),
-                        const SizedBox(height: 12),
-                        FilledButton(
-                          onPressed: sync.working ? null : () => _resolve(true),
-                          child: const Text('保留本机账本'),
-                        ),
-                        OutlinedButton(
+                  ),
+                ),
+              ),
+              Row(
+                children: [
+                  for (final mode in [false, true])
+                    Expanded(
+                      child: Semantics(
+                        selected: _creating == mode,
+                        child: TextButton(
+                          key: ValueKey(mode ? 'auth-register' : 'auth-login'),
                           onPressed: sync.working
                               ? null
-                              : () => _resolve(false),
-                          child: const Text('保留云端账本'),
+                              : () => _changeMode(mode),
+                          style: TextButton.styleFrom(
+                            foregroundColor: mode == _creating
+                                ? Colors.white
+                                : forest,
+                            padding: EdgeInsets.zero,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                          ),
+                          child: Text(
+                            mode ? '注册' : '登录',
+                            style: const TextStyle(fontWeight: FontWeight.w800),
+                          ),
                         ),
-                      ] else
-                        FilledButton.icon(
-                          onPressed: sync.working ? null : () => sync.sync(),
-                          icon: const Icon(Icons.sync),
-                          label: const Text('立即同步'),
-                        ),
-                      TextButton(
-                        onPressed: sync.working ? null : sync.signOut,
-                        child: const Text('退出登录'),
                       ),
-                    ] else if (sync.ready) ...[
-                      const SizedBox(height: 12),
-                      const Text('登录后，账本会同步到服务器。同一账号可在多台手机使用，离线时也能继续记账。'),
-                      const SizedBox(height: 20),
-                      _credentials(),
-                    ],
-                    if (sync.working) ...[
-                      const SizedBox(height: 12),
-                      const LinearProgressIndicator(semanticsLabel: '正在处理'),
-                    ],
-                  ],
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+      ],
+      AnimatedSwitcher(
+        duration: reduced ? Duration.zero : const Duration(milliseconds: 175),
+        transitionBuilder: (child, animation) => FadeTransition(
+          opacity: animation,
+          child: SlideTransition(
+            position: animation
+                .drive(CurveTween(curve: Curves.easeOutCubic))
+                .drive(Tween(begin: const Offset(0, .035), end: Offset.zero)),
+            child: child,
+          ),
+        ),
+        child: Container(
+          key: ValueKey(_creating),
+          width: double.infinity,
+          padding: const EdgeInsets.all(15),
+          decoration: BoxDecoration(
+            color: _creating ? greenSurface : forest,
+            border: Border.all(color: _creating ? walletLine : forest),
+            borderRadius: BorderRadius.circular(11),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (!_creating) ...[
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: Image.asset(
+                    'assets/brand/wangwang-wallet-logo.png',
+                    width: 38,
+                    height: 38,
+                  ),
                 ),
+                const SizedBox(height: 8),
+              ],
+              Text(
+                _creating ? '创建账号' : '登录汪汪钱包',
+                style: TextStyle(
+                  fontSize: 24,
+                  fontWeight: FontWeight.w800,
+                  color: _creating ? ink : Colors.white,
+                ),
+              ),
+              const SizedBox(height: 3),
+              Text(
+                _creating ? '注册后即可开启账本云同步。' : '同步已有账本，换设备也能继续记账。',
+                style: TextStyle(
+                  fontSize: 13,
+                  color: _creating ? muted : greenSelection,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+      const SizedBox(height: 16),
+      _credentials(),
+      if (_submittingMode == _creating && sync.message != null) ...[
+        const SizedBox(height: 8),
+        Semantics(
+          liveRegion: true,
+          child: Text(sync.message!, style: const TextStyle(color: coral)),
+        ),
+      ],
+    ];
+  }
+
+  Widget _account() => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Container(
+        padding: const EdgeInsets.all(13),
+        decoration: BoxDecoration(
+          color: greenSurface,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: walletLine),
+        ),
+        child: Row(
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: Image.asset(
+                'assets/brand/wangwang-wallet-logo.png',
+                width: 42,
+                height: 42,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    sync.username ?? '',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  const Text(
+                    '当前登录账号',
+                    style: TextStyle(fontSize: 12, color: muted),
+                  ),
+                ],
               ),
             ),
           ],
         ),
       ),
-    ),
+      const SizedBox(height: 19),
+      const Text('同步状态', style: TextStyle(fontWeight: FontWeight.w800)),
+      const SizedBox(height: 6),
+      Semantics(liveRegion: true, child: Text(sync.status)),
+      if (sync.completedAt case final last?)
+        Text(
+          '上次同步 ${dayKey(last)} ${timeLabel(last)}',
+          style: const TextStyle(color: muted),
+        ),
+      const SizedBox(height: 15),
+      if (sync.conflict case final conflict?) ...[
+        Text(
+          '本机有 ${conflict.local.entries.length} 笔账单，云端有 ${conflict.remote.ledger!.entries.length} 笔。'
+          '请选择保留哪一份账本。可在「数据与备份」查看替换前的快照。',
+        ),
+        const SizedBox(height: 10),
+        FilledButton(
+          onPressed: sync.working ? null : () => _resolve(true),
+          child: const Text('保留本机账本'),
+        ),
+        OutlinedButton(
+          onPressed: sync.working ? null : () => _resolve(false),
+          child: const Text('保留云端账本'),
+        ),
+      ] else
+        FilledButton.icon(
+          onPressed: sync.working ? null : () => sync.sync(),
+          icon: const Icon(Icons.sync_rounded),
+          label: const Text('立即同步'),
+        ),
+      const Divider(height: 25, color: walletLine),
+      Align(
+        alignment: Alignment.centerLeft,
+        child: TextButton(
+          onPressed: sync.working
+              ? null
+              : () async {
+                  final confirmed = await confirmAction(
+                    context,
+                    '退出登录？',
+                    '退出后仍可使用本机账本，重新登录同一账号可恢复同步。',
+                  );
+                  if (confirmed && mounted) await sync.signOut();
+                },
+          child: const Text('退出登录', style: TextStyle(color: coral)),
+        ),
+      ),
+      const Text(
+        '退出后可以继续使用本机账本。',
+        style: TextStyle(color: muted, fontSize: 12),
+      ),
+    ],
   );
 
   Widget _credentials() => AutofillGroup(
@@ -162,9 +353,10 @@ class _CloudPageState extends State<CloudPage> {
             controller: _name,
             readOnly: sync.username != null,
             enabled: !sync.working,
-            decoration: const InputDecoration(
-              labelText: '账号',
-              helperText: '3–32 位字母、数字或 . _ -，以字母或数字开头',
+            decoration: InputDecoration(
+              labelText: _creating ? '设置用户名' : '用户名',
+              helperText: _creating ? '3–32 位，支持字母、数字及 . _ -，以字母或数字开头。' : null,
+              helperMaxLines: 2,
             ),
             autofillHints: const [AutofillHints.username],
             textInputAction: TextInputAction.next,
@@ -181,7 +373,7 @@ class _CloudPageState extends State<CloudPage> {
             controller: _password,
             enabled: !sync.working,
             decoration: InputDecoration(
-              labelText: '密码',
+              labelText: _creating ? '设置密码' : '密码',
               helperText: _creating ? '10–128 个字符' : null,
               suffixIcon: IconButton(
                 tooltip: _obscured ? '显示密码' : '隐藏密码',
@@ -213,13 +405,6 @@ class _CloudPageState extends State<CloudPage> {
             onPressed: sync.working ? null : _submit,
             child: Text(_creating ? '注册并登录' : '登录'),
           ),
-          if (sync.username == null)
-            TextButton(
-              onPressed: sync.working
-                  ? null
-                  : () => setState(() => _creating = !_creating),
-              child: Text(_creating ? '已有账号，去登录' : '注册新账号'),
-            ),
         ],
       ),
     ),

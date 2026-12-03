@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'ledger.dart';
 import 'category_rules.dart';
 
@@ -15,7 +17,7 @@ class OcrLine {
 }
 
 class OcrDocument {
-  const OcrDocument(this.text, this.lines);
+  const OcrDocument(this.text, this.lines, {this.preview});
   factory OcrDocument.fromMap(Map<Object?, Object?> data) =>
       OcrDocument(data['text'] as String? ?? '', [
         for (final raw in data['lines'] as List? ?? [])
@@ -29,6 +31,7 @@ class OcrDocument {
       ]);
   final String text;
   final List<OcrLine> lines;
+  final Uint8List? preview;
 }
 
 class ReceiptAmount {

@@ -207,7 +207,7 @@ void main() {
       await tester.tap(find.text('填入记账页'));
       await tester.pumpAndSettle();
       expect(repository.data.entries, isEmpty);
-      await tester.tap(find.text('保存这一笔'));
+      await tester.tap(find.byKey(const ValueKey('entry-save')));
       await tester.pumpAndSettle();
       expect(repository.data.entries.single.cents, 2850);
       expect(shares.released, ['cold']);
@@ -232,7 +232,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('记一笔'));
+      await tester.tap(find.byKey(const ValueKey('wallet-add')));
       await tester.pumpAndSettle();
       await tester.enterText(
         find.byKey(const ValueKey('entry-amount')),
@@ -250,7 +250,7 @@ void main() {
         '99.90',
       );
       expect(ocr.paths, isEmpty);
-      await tester.tap(find.text('保存这一笔'));
+      await tester.tap(find.byKey(const ValueKey('entry-save')));
       await tester.pumpAndSettle();
       expect(repository.data.entries.single.cents, 9990);
       expect(find.text('核对图片账单'), findsOneWidget);

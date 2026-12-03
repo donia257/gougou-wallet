@@ -24,6 +24,12 @@ Future<T?> walletSheet<T>(BuildContext context, Widget child) async {
     useSafeArea: true,
     backgroundColor: paper,
     barrierColor: ink.withValues(alpha: 0.28),
+    sheetAnimationStyle: MediaQuery.disableAnimationsOf(context)
+        ? AnimationStyle.noAnimation
+        : const AnimationStyle(
+            duration: Duration(milliseconds: 210),
+            reverseDuration: Duration(milliseconds: 145),
+          ),
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(30)),
     ),

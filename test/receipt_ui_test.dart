@@ -61,7 +61,7 @@ void main() {
     );
     await tester.tap(find.text('新建'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('图片识别'));
+    await tester.tap(find.byKey(const ValueKey('entry-ocr')));
     await tester.pumpAndSettle();
     expect(find.text('核对图片账单'), findsOneWidget);
     expect(saved, isNull);
@@ -72,8 +72,8 @@ void main() {
       find.byKey(const ValueKey('entry-amount')),
     );
     expect(amount.controller!.text, '28.50');
-    await tester.ensureVisible(find.text('保存这一笔'));
-    await tester.tap(find.text('保存这一笔'));
+    await tester.ensureVisible(find.byKey(const ValueKey('entry-save')));
+    await tester.tap(find.byKey(const ValueKey('entry-save')));
     await tester.pumpAndSettle();
     expect(saved!.cents, 2850);
     expect(saved!.category, 'expense-0');
@@ -100,7 +100,7 @@ void main() {
         find.byKey(const ValueKey('entry-amount')),
         '99.90',
       );
-      await tester.tap(find.byTooltip('图片识别'));
+      await tester.tap(find.byKey(const ValueKey('entry-ocr')));
       await tester.pumpAndSettle();
       expect(
         tester

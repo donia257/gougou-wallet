@@ -1,7 +1,7 @@
 name: daily_ledger
 description: A local-first daily bookkeeping app for Android.
 publish_to: none
-version: 0.5.0+14
+version: 0.6.0+15
 environment:
   sdk: '>=3.8.0 <4.0.0'
 dependencies:

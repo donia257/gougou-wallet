@@ -100,8 +100,86 @@ class _ReceiptReviewPageState extends State<ReceiptReviewPage> {
         child: ListView(
           padding: const EdgeInsets.all(22),
           children: [
-            sectionTitle('看清这一笔，再填入'),
-            const SizedBox(height: 10),
+            if (widget.document.preview case final preview?)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 14),
+                child: panel(
+                  InkWell(
+                    onTap: () => showDialog<void>(
+                      context: context,
+                      builder: (context) => Dialog(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.only(left: 14),
+                              child: Row(
+                                children: [
+                                  const Expanded(
+                                    child: Text(
+                                      '原始截图',
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                  ),
+                                  IconButton(
+                                    tooltip: '关闭图片',
+                                    icon: const Icon(Icons.close_rounded),
+                                    onPressed: () => Navigator.pop(context),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Flexible(
+                              child: InteractiveViewer(
+                                child: Image.memory(
+                                  preview,
+                                  fit: BoxFit.contain,
+                                  cacheWidth: 1800,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    child: Column(
+                      children: [
+                        SizedBox(
+                          width: double.infinity,
+                          height: 124,
+                          child: Image.memory(
+                            preview,
+                            fit: BoxFit.cover,
+                            alignment: Alignment.topCenter,
+                            cacheWidth: 900,
+                          ),
+                        ),
+                        const Padding(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 9,
+                          ),
+                          child: Row(
+                            children: [
+                              Expanded(child: Text('原始截图')),
+                              Tooltip(
+                                message: '放大查看原始截图',
+                                child: Icon(
+                                  Icons.open_in_full_rounded,
+                                  color: forest,
+                                  size: 17,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
             const Text(
               '图片在本机识别，结果尚未保存。金额与分类是建议，请核对后填入记账页；账户保持原值。',
               style: TextStyle(color: muted, height: 1.7),

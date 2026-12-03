@@ -18,6 +18,8 @@ class EntryEditor extends StatefulWidget {
     this.onCopy,
     this.ocrService,
     this.initialImagePath,
+    this.initialDate,
+    this.startWithReceipt = false,
     this.onScanningChanged,
   });
   final Ledger ledger;
@@ -28,6 +30,8 @@ class EntryEditor extends StatefulWidget {
   final VoidCallback? onCopy;
   final OcrService? ocrService;
   final String? initialImagePath;
+  final DateTime? initialDate;
+  final bool startWithReceipt;
   final ValueChanged<bool>? onScanningChanged;
   @override
   State<EntryEditor> createState() => _EntryEditorState();
@@ -52,9 +56,7 @@ class _EntryEditorState extends State<EntryEditor> {
             orElse: () => widget.ledger.accounts.first,
           )
           .id;
-  late DateTime date = widget.copy
-      ? DateTime.now()
-      : widget.entry?.date ?? DateTime.now();
+  late DateTime date = initialEntryTime();
   bool saving = false;
   bool saved = false;
   bool scanning = false;
@@ -65,17 +67,27 @@ class _EntryEditorState extends State<EntryEditor> {
   @override
   void initState() {
     super.initState();
-    // Request the initial keyboard once, rather than autofocus when a lazily
-    // built input is recreated after a selector scrolls it out of view.
-    if (widget.initialImagePath != null) {
+    if (widget.initialImagePath != null || widget.startWithReceipt) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) scanReceipt(imagePath: widget.initialImagePath);
       });
-    } else if (widget.entry == null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) amountFocus.requestFocus();
-      });
     }
+  }
+
+  DateTime initialEntryTime() {
+    final now = DateTime.now();
+    if (widget.copy) return now;
+    if (widget.entry case final entry?) return entry.date;
+    final selected = widget.initialDate;
+    return selected == null
+        ? now
+        : DateTime(
+            selected.year,
+            selected.month,
+            selected.day,
+            now.hour,
+            now.minute,
+          );
   }
 
   @override
@@ -117,7 +129,6 @@ class _EntryEditorState extends State<EntryEditor> {
       amount.clear();
       note.clear();
       setState(() {
-        date = DateTime.now();
         saved = true;
         recognized = false;
       });
@@ -220,300 +231,494 @@ class _EntryEditorState extends State<EntryEditor> {
     }
   }
 
-  @override
-  Widget build(BuildContext context) => PopScope(
-    canPop: !saving,
-    child: Scaffold(
-      appBar: AppBar(
-        title: Text(
-          editing
-              ? '编辑账单'
-              : widget.copy
-              ? '复制记一笔'
-              : '记下这一笔',
-        ),
-        leading: IconButton(
-          tooltip: '返回',
-          icon: const Icon(Icons.arrow_back),
-          onPressed: saving ? null : () => Navigator.pop(context),
-        ),
-        actions: [
-          IconButton(
-            tooltip: '图片识别',
-            onPressed: locked ? null : scanReceipt,
-            icon: const Icon(Icons.image_search_rounded),
-          ),
-          if (editing) ...[
-            TextButton(
-              onPressed: locked ? null : widget.onCopy,
-              child: const Text('复制'),
+  Future<void> pickAccount({bool incoming = false}) async {
+    final value = await showWalletChoices<String>(
+      context,
+      title: incoming ? '选择转入账户' : '选择账户',
+      selected: incoming ? destination : account,
+      options: [
+        for (final item in widget.ledger.accounts)
+          if (!incoming || item.id != account)
+            WalletOption(
+              item.id,
+              item.name,
+              icon: Icons.account_balance_wallet_outlined,
             ),
-            IconButton(
-              tooltip: '删除账单',
-              icon: const Icon(Icons.delete_outline),
-              onPressed: locked
-                  ? null
-                  : () async {
-                      setState(() => saving = true);
-                      final deleted = await widget.onDelete!();
-                      if (!mounted) return;
-                      setState(() => saving = false);
-                      if (deleted && context.mounted) Navigator.pop(context);
-                    },
-            ),
-          ],
-        ],
-      ),
-      body: SafeArea(
-        child: Form(
-          key: form,
-          child: Column(
-            children: [
-              if (scanning)
-                const LinearProgressIndicator(semanticsLabel: '正在本机识别图片'),
-              if (recognized)
-                const Padding(
-                  padding: EdgeInsets.fromLTRB(22, 8, 22, 0),
-                  child: Text(
-                    '识别结果已填入，请核对后保存',
-                    style: TextStyle(color: forest),
+      ],
+    );
+    if (value == null || !mounted) return;
+    setState(() {
+      if (incoming) {
+        destination = value;
+      } else {
+        account = value;
+        if (destination == account) {
+          destination = widget.ledger.accounts
+              .firstWhere(
+                (item) => item.id != account,
+                orElse: () => widget.ledger.accounts.first,
+              )
+              .id;
+        }
+      }
+    });
+  }
+
+  void pressKey(String key) {
+    if (locked) return;
+    final text = amount.text;
+    final selection = amount.selection;
+    final hasSelection = selection.isValid && selection.end <= text.length;
+    var start = hasSelection ? selection.start : text.length;
+    final end = hasSelection ? selection.end : text.length;
+    var replacement = key;
+    if (key == 'backspace') {
+      replacement = '';
+      if (start == end && start > 0) start--;
+    }
+    if (replacement == '.' && start == 0) replacement = '0.';
+    final next = text.replaceRange(start, end, replacement);
+    if (!RegExp(r'^\d{0,9}(\.\d{0,2})?$').hasMatch(next)) return;
+    amount.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: start + replacement.length),
+    );
+    if (saved) setState(() => saved = false);
+  }
+
+  Widget categoryGrid() => LayoutBuilder(
+    builder: (context, box) {
+      final columns = box.maxWidth >= 520 ? 6 : 4;
+      final width = (box.maxWidth - (columns - 1) * 5) / columns;
+      return Wrap(
+        spacing: 5,
+        runSpacing: 5,
+        children: [
+          for (final item in widget.ledger.categoriesFor(type))
+            Semantics(
+              selected: category == item.id,
+              button: true,
+              child: AnimatedContainer(
+                duration: MediaQuery.disableAnimationsOf(context)
+                    ? Duration.zero
+                    : const Duration(milliseconds: 130),
+                width: width,
+                decoration: BoxDecoration(
+                  color: category == item.id ? greenSelection : greenSurface,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: category == item.id ? forest : Colors.transparent,
                   ),
                 ),
-              Expanded(
-                child: ListView(
-                  keyboardDismissBehavior:
-                      ScrollViewKeyboardDismissBehavior.onDrag,
-                  padding: const EdgeInsets.all(22),
-                  children: [
-                    WalletSegments<EntryType>(
-                      options: [
-                        const WalletOption(EntryType.expense, '支出'),
-                        const WalletOption(EntryType.income, '收入'),
-                        WalletOption(
-                          EntryType.transfer,
-                          '转账',
-                          enabled: widget.ledger.accounts.length > 1,
+                child: InkWell(
+                  key: ValueKey('entry-category-${item.id}'),
+                  onTap: locked
+                      ? null
+                      : () => setState(() => category = item.id),
+                  borderRadius: BorderRadius.circular(8),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 2,
+                      vertical: 5,
+                    ),
+                    child: Column(
+                      children: [
+                        Icon(categoryIcon(item.icon), color: forest, size: 19),
+                        const SizedBox(height: 2),
+                        Text(
+                          item.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: category == item.id
+                                ? FontWeight.w800
+                                : FontWeight.w600,
+                          ),
                         ),
                       ],
-                      selected: type,
-                      onChanged: locked
-                          ? null
-                          : (value) => setState(() {
-                              type = value;
-                              category = type == EntryType.transfer
-                                  ? 'transfer'
-                                  : widget.ledger.categoriesFor(type).first.id;
-                            }),
                     ),
-                    const SizedBox(height: 28),
-                    const Text(
-                      '金额 · 人民币',
-                      style: TextStyle(color: muted, fontSize: 12),
-                    ),
-                    TextFormField(
-                      key: const ValueKey('entry-amount'),
-                      controller: amount,
-                      onTapOutside: (_) => FocusScope.of(context).unfocus(),
-                      onChanged: (_) {
-                        if (saved) setState(() => saved = false);
-                      },
-                      enabled: !locked,
-                      focusNode: amountFocus,
-                      keyboardType: const TextInputType.numberWithOptions(
-                        decimal: true,
-                      ),
-                      inputFormatters: [
-                        FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
-                      ],
-                      style: const TextStyle(
-                        fontSize: 40,
-                        fontWeight: FontWeight.w600,
-                        color: forest,
-                      ),
-                      decoration: const InputDecoration(
-                        prefixText: '¥ ',
-                        hintText: '0.00',
-                        filled: false,
-                      ),
-                      validator: (text) {
-                        try {
-                          if (parseMoney(text ?? '') <= 0) return '金额需要大于零';
-                        } on FormatException catch (error) {
-                          return error.message;
-                        }
-                        return null;
-                      },
-                    ),
-                    if (type != EntryType.transfer) ...[
-                      const SizedBox(height: 22),
-                      const Text(
-                        '选个分类',
-                        style: TextStyle(color: muted, fontSize: 12),
-                      ),
-                      const SizedBox(height: 12),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: widget.ledger
-                            .categoriesFor(type)
-                            .map(
-                              (c) => WalletPill(
-                                icon: categoryIcon(c.icon),
-                                label: c.name,
-                                selected: category == c.id,
-                                onTap: locked
-                                    ? null
-                                    : () => setState(() => category = c.id),
-                              ),
-                            )
-                            .toList(),
-                      ),
-                    ],
-                    const SizedBox(height: 24),
-                    WalletSelectField(
-                      label: type == EntryType.transfer ? '转出账户' : '记入账户',
-                      value: widget.ledger.accountName(account),
-                      icon: Icons.account_balance_wallet_outlined,
-                      onTap: locked
-                          ? null
-                          : () async {
-                              final value = await showWalletChoices<String>(
-                                context,
-                                title: '选择账户',
-                                selected: account,
-                                options: widget.ledger.accounts
-                                    .map(
-                                      (a) => WalletOption(
-                                        a.id,
-                                        a.name,
-                                        icon: Icons
-                                            .account_balance_wallet_outlined,
-                                      ),
-                                    )
-                                    .toList(),
-                              );
-                              if (value == null || !mounted) return;
-                              setState(() {
-                                account = value;
-                                if (destination == account) {
-                                  destination = widget.ledger.accounts
-                                      .firstWhere(
-                                        (a) => a.id != account,
-                                        orElse: () =>
-                                            widget.ledger.accounts.first,
-                                      )
-                                      .id;
-                                }
-                              });
-                            },
-                    ),
-                    if (type == EntryType.transfer) ...[
-                      const SizedBox(height: 12),
-                      WalletSelectField(
-                        label: '转入账户',
-                        value: widget.ledger.accountName(destination),
-                        icon: Icons.south_west_rounded,
-                        onTap: locked
-                            ? null
-                            : () async {
-                                final value = await showWalletChoices<String>(
-                                  context,
-                                  title: '选择转入账户',
-                                  selected: destination,
-                                  options: widget.ledger.accounts
-                                      .where((a) => a.id != account)
-                                      .map(
-                                        (a) => WalletOption(
-                                          a.id,
-                                          a.name,
-                                          icon: Icons
-                                              .account_balance_wallet_outlined,
-                                        ),
-                                      )
-                                      .toList(),
-                                );
-                                if (value != null && mounted) {
-                                  setState(() => destination = value);
-                                }
-                              },
-                      ),
-                    ],
-                    const SizedBox(height: 16),
-                    panel(
-                      Column(
-                        children: [
-                          ListTile(
-                            leading: const Icon(
-                              Icons.calendar_today_outlined,
-                              color: forest,
-                            ),
-                            title: const Text('日期'),
-                            trailing: Text('${date.year} 年 ${dayLabel(date)}'),
-                            onTap: locked ? null : pickDate,
-                          ),
-                          const Divider(height: 1, indent: 16, endIndent: 16),
-                          ListTile(
-                            leading: const Icon(
-                              Icons.schedule_rounded,
-                              color: forest,
-                            ),
-                            title: const Text('时间'),
-                            trailing: Text(timeLabel(date)),
-                            onTap: locked ? null : pickTime,
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    TextFormField(
-                      key: const ValueKey('entry-note'),
-                      controller: note,
-                      onTapOutside: (_) => FocusScope.of(context).unfocus(),
-                      enabled: !locked,
-                      maxLength: 120,
-                      decoration: const InputDecoration(
-                        labelText: '备注',
-                        hintText: '给这一笔留点生活的细节',
-                      ),
-                    ),
-                    const SizedBox(height: 24),
-                  ],
+                  ),
                 ),
               ),
-              if (saved)
-                const Text(
-                  '已保存，可继续记账',
-                  style: TextStyle(color: forest, fontSize: 12),
-                ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(22, 8, 22, 14),
-                child: Row(
-                  children: [
-                    if (!editing) ...[
-                      Expanded(
-                        child: OutlinedButton(
-                          onPressed: locked
-                              ? null
-                              : () => save(continueAdding: true),
-                          child: const Padding(
-                            padding: EdgeInsets.symmetric(vertical: 14),
-                            child: Text('保存并继续'),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                    ],
+            ),
+        ],
+      );
+    },
+  );
+
+  Widget keypad() {
+    const rows = [
+      ['1', '2', '3'],
+      ['4', '5', '6'],
+      ['7', '8', '9'],
+      ['.', '0', 'backspace'],
+    ];
+    return TextFieldTapRegion(
+      child: Column(
+        children: [
+          for (final row in rows)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: Row(
+                children: [
+                  for (final key in row)
                     Expanded(
-                      child: FilledButton(
-                        onPressed: locked ? null : save,
-                        child: Text(saving ? '正在保存…' : '保存这一笔'),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 2),
+                        child: TextButton(
+                          key: ValueKey('entry-key-$key'),
+                          style: TextButton.styleFrom(
+                            backgroundColor: greenSurface,
+                            minimumSize: const Size(44, 35),
+                            padding: EdgeInsets.zero,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                          ),
+                          onPressed: locked ? null : () => pressKey(key),
+                          child: key == 'backspace'
+                              ? const Tooltip(
+                                  message: '退格',
+                                  child: Icon(
+                                    Icons.backspace_outlined,
+                                    size: 21,
+                                  ),
+                                )
+                              : Text(
+                                  key,
+                                  style: const TextStyle(
+                                    fontSize: 18,
+                                    fontWeight: FontWeight.w800,
+                                    color: ink,
+                                  ),
+                                ),
+                        ),
                       ),
                     ),
-                  ],
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return PopScope(
+      canPop: !saving,
+      child: Scaffold(
+        appBar: AppBar(
+          centerTitle: false,
+          title: Text(
+            editing
+                ? '编辑账单'
+                : widget.copy
+                ? '复制记一笔'
+                : '记一笔',
+          ),
+          leading: IconButton(
+            tooltip: '返回',
+            onPressed: saving ? null : () => Navigator.pop(context),
+            icon: const Icon(Icons.chevron_left_rounded),
+          ),
+          actions: [
+            if (editing) ...[
+              IconButton(
+                tooltip: '图片识别',
+                onPressed: locked ? null : scanReceipt,
+                icon: const Icon(Icons.document_scanner_outlined),
+              ),
+              TextButton(
+                onPressed: locked ? null : widget.onCopy,
+                child: const Text('复制'),
+              ),
+              IconButton(
+                tooltip: '删除账单',
+                icon: const Icon(Icons.delete_outline),
+                onPressed: locked || widget.onDelete == null
+                    ? null
+                    : () async {
+                        setState(() => saving = true);
+                        final deleted = await widget.onDelete!();
+                        if (!mounted) return;
+                        setState(() => saving = false);
+                        if (deleted && context.mounted) Navigator.pop(context);
+                      },
+              ),
+            ] else
+              Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: TextButton.icon(
+                  key: const ValueKey('entry-ocr'),
+                  onPressed: locked ? null : scanReceipt,
+                  icon: const Icon(Icons.document_scanner_outlined, size: 17),
+                  label: const Text('识图'),
                 ),
               ),
-            ],
+          ],
+        ),
+        body: SafeArea(
+          top: false,
+          child: Form(
+            key: form,
+            child: Column(
+              children: [
+                if (scanning)
+                  const LinearProgressIndicator(semanticsLabel: '正在本机识别图片'),
+                Expanded(
+                  child: SingleChildScrollView(
+                    keyboardDismissBehavior:
+                        ScrollViewKeyboardDismissBehavior.onDrag,
+                    padding: const EdgeInsets.fromLTRB(14, 5, 14, 12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        WalletSegments<EntryType>(
+                          options: [
+                            const WalletOption(EntryType.expense, '支出'),
+                            const WalletOption(EntryType.income, '收入'),
+                            WalletOption(
+                              EntryType.transfer,
+                              '转账',
+                              enabled: widget.ledger.accounts.length > 1,
+                            ),
+                          ],
+                          selected: type,
+                          onChanged: locked
+                              ? null
+                              : (value) => setState(() {
+                                  type = value;
+                                  category = type == EntryType.transfer
+                                      ? 'transfer'
+                                      : widget.ledger
+                                            .categoriesFor(type)
+                                            .first
+                                            .id;
+                                }),
+                        ),
+                        const SizedBox(height: 10),
+                        const Center(
+                          child: Text(
+                            '金额 · 人民币',
+                            style: TextStyle(color: muted, fontSize: 12),
+                          ),
+                        ),
+                        Center(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 360),
+                            child: TextFormField(
+                              key: const ValueKey('entry-amount'),
+                              controller: amount,
+                              focusNode: amountFocus,
+                              keyboardType: TextInputType.none,
+                              textAlign: TextAlign.center,
+                              onTapOutside: (_) =>
+                                  FocusScope.of(context).unfocus(),
+                              enabled: !locked,
+                              onChanged: (_) {
+                                if (saved) setState(() => saved = false);
+                              },
+                              inputFormatters: [
+                                FilteringTextInputFormatter.allow(
+                                  RegExp(r'[0-9.]'),
+                                ),
+                              ],
+                              style: const TextStyle(
+                                fontSize: 39,
+                                height: 1.13,
+                                fontWeight: FontWeight.w800,
+                                color: ink,
+                              ),
+                              decoration: const InputDecoration(
+                                hintText: '¥ 0.00',
+                                filled: false,
+                                isDense: true,
+                                border: InputBorder.none,
+                                contentPadding: EdgeInsets.symmetric(
+                                  vertical: 8,
+                                  horizontal: 8,
+                                ),
+                              ),
+                              validator: (text) {
+                                try {
+                                  if (parseMoney(text ?? '') <= 0) {
+                                    return '金额需要大于零';
+                                  }
+                                } on FormatException catch (error) {
+                                  return error.message;
+                                }
+                                return null;
+                              },
+                            ),
+                          ),
+                        ),
+                        if (recognized)
+                          const Padding(
+                            padding: EdgeInsets.only(bottom: 8),
+                            child: Text(
+                              '识别结果已填入，请核对后保存',
+                              style: TextStyle(color: forest, fontSize: 12),
+                            ),
+                          ),
+                        const SizedBox(height: 6),
+                        if (type != EntryType.transfer) categoryGrid(),
+                        const SizedBox(height: 7),
+                        _EntryField(
+                          label: type == EntryType.transfer ? '转出账户' : '记入账户',
+                          value: widget.ledger.accountName(account),
+                          icon: Icons.keyboard_arrow_down_rounded,
+                          onTap: locked ? null : pickAccount,
+                        ),
+                        if (type == EntryType.transfer)
+                          _EntryField(
+                            label: '转入账户',
+                            value: widget.ledger.accountName(destination),
+                            icon: Icons.keyboard_arrow_down_rounded,
+                            onTap: locked
+                                ? null
+                                : () => pickAccount(incoming: true),
+                          ),
+                        Row(
+                          children: [
+                            Expanded(
+                              flex: 3,
+                              child: _EntryField(
+                                label: '日期',
+                                value: dayKey(date),
+                                icon: Icons.calendar_today_outlined,
+                                onTap: locked ? null : pickDate,
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              flex: 2,
+                              child: _EntryField(
+                                label: '时间',
+                                value: timeLabel(date),
+                                onTap: locked ? null : pickTime,
+                              ),
+                            ),
+                          ],
+                        ),
+                        TextFormField(
+                          key: const ValueKey('entry-note'),
+                          controller: note,
+                          onTapOutside: (_) => FocusScope.of(context).unfocus(),
+                          enabled: !locked,
+                          maxLength: 120,
+                          style: const TextStyle(fontSize: 13),
+                          decoration: const InputDecoration(
+                            labelText: '备注',
+                            hintText: '选填，例如午餐',
+                            counterText: '',
+                            isDense: true,
+                            filled: false,
+                            border: UnderlineInputBorder(),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                if (saved)
+                  const Text(
+                    '已保存，可继续记账',
+                    style: TextStyle(color: forest, fontSize: 12),
+                  ),
+                ColoredBox(
+                  color: surfaceCard,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(10, 6, 10, 8),
+                    child: Column(
+                      children: [
+                        if (MediaQuery.viewInsetsOf(context).bottom == 0)
+                          keypad(),
+                        Row(
+                          children: [
+                            if (!editing) ...[
+                              Expanded(
+                                child: FilledButton.tonal(
+                                  key: const ValueKey('entry-save-again'),
+                                  onPressed: locked
+                                      ? null
+                                      : () => save(continueAdding: true),
+                                  child: const Text('再记一笔'),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                            ],
+                            Expanded(
+                              child: FilledButton(
+                                key: const ValueKey('entry-save'),
+                                onPressed: locked ? null : save,
+                                child: Text(saving ? '正在保存…' : '保存'),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _EntryField extends StatelessWidget {
+  const _EntryField({
+    required this.label,
+    required this.value,
+    this.icon,
+    this.onTap,
+  });
+  final String label, value;
+  final IconData? icon;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) => Tooltip(
+    message: '$label：$value',
+    child: InkWell(
+      key: ValueKey('entry-field-$label'),
+      onTap: onTap,
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 43),
+        decoration: const BoxDecoration(
+          border: Border(bottom: BorderSide(color: Color(0xFFD4E2D3))),
+        ),
+        child: Row(
+          children: [
+            Text(
+              label,
+              maxLines: 1,
+              style: const TextStyle(fontSize: 12, color: muted),
+            ),
+            const SizedBox(width: 4),
+            Expanded(
+              child: Text(
+                value,
+                textAlign: TextAlign.right,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+            if (icon != null) ...[
+              const SizedBox(width: 3),
+              Icon(icon, size: 14, color: forest),
+            ],
+          ],
         ),
       ),
     ),
