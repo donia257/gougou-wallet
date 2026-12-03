@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'backup_page.dart';
+import 'bill_selection_page.dart';
 import 'category_page.dart';
 import 'cloud_page.dart';
 import 'cloud_sync.dart';
@@ -13,6 +14,7 @@ import 'import_page.dart';
 import 'ledger.dart';
 import 'ledger_merge.dart';
 import 'my_page.dart';
+import 'recycle_bin_page.dart';
 import 'repository.dart';
 import 'ui.dart';
 import 'selection_ui.dart';
@@ -46,7 +48,12 @@ class DailyApp extends StatelessWidget {
     theme: ThemeData(
       useMaterial3: true,
       scaffoldBackgroundColor: paper,
-      colorScheme: ColorScheme.fromSeed(seedColor: forest, surface: paper),
+      colorScheme: ColorScheme.fromSeed(
+        seedColor: forest,
+        primary: forest,
+        surface: paper,
+        onSurface: ink,
+      ),
       fontFamily: 'DailySans',
       fontFamilyFallback: const ['DailyChinese'],
       appBarTheme: const AppBarTheme(
@@ -70,8 +77,8 @@ class DailyApp extends StatelessWidget {
       chipTheme: ChipThemeData(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         side: BorderSide.none,
-        backgroundColor: Colors.white,
-        selectedColor: const Color(0xFFDDE7D7),
+        backgroundColor: surfaceCard,
+        selectedColor: greenSelection,
         labelStyle: const TextStyle(
           color: ink,
           fontFamily: 'DailySans',
@@ -89,7 +96,7 @@ class DailyApp extends StatelessWidget {
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: Colors.white,
+        fillColor: surfaceCard,
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(16),
           borderSide: BorderSide.none,
@@ -345,6 +352,65 @@ class _LedgerHomeState extends State<LedgerHome>
     }
   }
 
+  Future<bool> changeRecycleBin(
+    Future<Ledger> Function(Ledger) operation,
+  ) async {
+    final current = ledger;
+    if (busy || current == null) return false;
+    setState(() => busy = true);
+    try {
+      final next = await operation(current);
+      if (mounted) {
+        setState(() => showLedger(next));
+        cloud.localChanged();
+      }
+      return true;
+    } on FormatException catch (error) {
+      if (mounted) showMessage(context, error.message);
+      return false;
+    } catch (_) {
+      if (mounted) showMessage(context, '回收站保存失败，请检查存储空间后重试');
+      return false;
+    } finally {
+      if (mounted) {
+        setState(() => busy = false);
+        checkSharedImage();
+        cloud.schedule();
+      }
+    }
+  }
+
+  Future<void> selectBills(LedgerEntry first) async {
+    if (busy || ledger == null) return;
+    final initialLedger = ledger!;
+    final entries = filteredEntries;
+    if (!entries.any((entry) => entry.id == first.id)) return;
+    final count = await Navigator.of(context).push<int>(
+      MaterialPageRoute(
+        builder: (context) => BillSelectionPage(
+          ledger: initialLedger,
+          entries: entries,
+          initialId: first.id,
+          onDelete: (ids) => changeRecycleBin(
+            (_) => repository.moveToRecycleBin(initialLedger, ids),
+          ),
+        ),
+      ),
+    );
+    if (mounted && count != null) showMessage(context, '已将 $count 笔账单移到回收站');
+  }
+
+  Future<void> openRecycleBin() => Navigator.of(context).push(
+    MaterialPageRoute<void>(
+      builder: (context) => RecycleBinPage(
+        repository: repository,
+        onRestore: (access, id) => changeRecycleBin(
+          (current) => repository.restoreRecycledEntry(access, current, id),
+        ),
+      ),
+    ),
+  );
+
   Future<void> editEntry([
     LedgerEntry? entry,
     bool copy = false,
@@ -380,16 +446,13 @@ class _LedgerHomeState extends State<LedgerHome>
                   if (!await confirmAction(
                     this.context,
                     '删除这笔账单？',
-                    '删除后会重新计算收支、预算和关联余额。',
+                    '账单会移到「我的 → 回收站」，并重新计算收支和余额。',
                   )) {
                     return false;
                   }
-                  return commit(
-                    ledger!.copyWith(
-                      entries: ledger!.entries
-                          .where((e) => e.id != entry.id)
-                          .toList(),
-                    ),
+                  return changeRecycleBin(
+                    (current) =>
+                        repository.moveToRecycleBin(current, {entry.id}),
                   );
                 },
         ),
@@ -607,7 +670,7 @@ class _LedgerHomeState extends State<LedgerHome>
           backgroundColor: Colors.transparent,
           surfaceTintColor: Colors.transparent,
           elevation: 0,
-          indicatorColor: const Color(0xFFDDE7D7),
+          indicatorColor: greenSelection,
           destinations: const [
             NavigationDestination(
               icon: Icon(Icons.cottage_outlined),
@@ -655,7 +718,7 @@ class _LedgerHomeState extends State<LedgerHome>
           if (page != 1)
             DecoratedBox(
               decoration: BoxDecoration(
-                color: Colors.white,
+                color: surfaceCard,
                 borderRadius: BorderRadius.circular(18),
               ),
               child: Row(
@@ -1238,7 +1301,7 @@ class _LedgerHomeState extends State<LedgerHome>
                                   decoration: BoxDecoration(
                                     color: daily.containsKey(day)
                                         ? forest
-                                        : const Color(0xFFE3E9DE),
+                                        : greenSurface,
                                     borderRadius: BorderRadius.circular(4),
                                   ),
                                 ),
@@ -1340,6 +1403,7 @@ class _LedgerHomeState extends State<LedgerHome>
       onBudget: busy ? null : () => setBudget(forMonth: currentMonth),
       onImport: busy ? null : openBillImport,
       onBackup: busy ? null : openBackup,
+      onRecycleBin: busy ? null : openRecycleBin,
       onUpdate: () => Navigator.of(
         context,
       ).push(MaterialPageRoute<void>(builder: (context) => const UpdatePage())),
@@ -1369,7 +1433,7 @@ class _LedgerHomeState extends State<LedgerHome>
       key: ValueKey('day-${dayKey(date)}'),
       padding: const EdgeInsets.only(top: 14),
       child: Material(
-        color: Colors.white,
+        color: surfaceCard,
         borderRadius: const BorderRadius.vertical(
           top: Radius.circular(cardRadius),
         ),
@@ -1410,7 +1474,7 @@ class _LedgerHomeState extends State<LedgerHome>
     final transfer = entry.type == EntryType.transfer;
     return Material(
       key: ValueKey('entry-${entry.id}'),
-      color: Colors.white,
+      color: surfaceCard,
       borderRadius: BorderRadius.vertical(
         bottom: Radius.circular(last ? cardRadius : 0),
       ),
@@ -1421,7 +1485,7 @@ class _LedgerHomeState extends State<LedgerHome>
           width: 40,
           height: 40,
           decoration: BoxDecoration(
-            color: const Color(0xFFF4EDE1),
+            color: greenSurface,
             borderRadius: BorderRadius.circular(13),
           ),
           child: Icon(categoryIcon(icon), size: 22, color: forest),
@@ -1451,6 +1515,7 @@ class _LedgerHomeState extends State<LedgerHome>
           ),
         ),
         onTap: busy ? null : () => editEntry(entry),
+        onLongPress: busy ? null : () => selectBills(entry),
       ),
     );
   }

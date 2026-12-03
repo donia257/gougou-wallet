@@ -2,8 +2,8 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-const appVersion = '0.4.1';
-const appBuild = 13;
+const appVersion = '0.5.0';
+const appBuild = 14;
 const cardRadius = 22.0;
 const walletOverlay = SystemUiOverlayStyle(
   statusBarColor: Colors.transparent,
@@ -14,10 +14,13 @@ const walletOverlay = SystemUiOverlayStyle(
   systemStatusBarContrastEnforced: false,
   systemNavigationBarContrastEnforced: false,
 );
-const forest = Color(0xFF245748);
-const paper = Color(0xFFF6F5EF);
-const ink = Color(0xFF263C34);
-const muted = Color(0xFF68786F);
+const forest = Color(0xFF185543);
+const paper = Color(0xFFF4F8EF);
+const ink = Color(0xFF182A22);
+const muted = Color(0xFF4E6358);
+const surfaceCard = Color(0xFFFBFDF8);
+const greenSurface = Color(0xFFE7F0E3);
+const greenSelection = Color(0xFFD7E8CD);
 const coral = Color(0xFFAD4E35);
 const categoryIcons = <String, IconData>{
   '餐饮': Icons.ramen_dining_rounded,
@@ -42,7 +45,7 @@ IconData categoryIcon(String key) =>
     categoryIcons[key] ?? Icons.grid_view_rounded;
 
 Widget panel(Widget child) => Material(
-  color: Colors.white,
+  color: surfaceCard,
   borderRadius: BorderRadius.circular(cardRadius),
   clipBehavior: Clip.antiAlias,
   child: child,
@@ -161,7 +164,7 @@ class WalletGlassSurface extends StatelessWidget {
             border: bottom
                 ? Border(
                     top: BorderSide(
-                      color: Colors.white.withValues(alpha: 0.65),
+                      color: surfaceCard.withValues(alpha: 0.65),
                       width: 0.7,
                     ),
                   )

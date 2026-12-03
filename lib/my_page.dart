@@ -35,6 +35,7 @@ class MyPageContent extends StatelessWidget {
     required this.onBudget,
     required this.onImport,
     required this.onBackup,
+    required this.onRecycleBin,
     required this.onUpdate,
     required this.onAbout,
   });
@@ -47,6 +48,7 @@ class MyPageContent extends StatelessWidget {
   final VoidCallback? onBudget;
   final VoidCallback? onImport;
   final VoidCallback? onBackup;
+  final VoidCallback? onRecycleBin;
   final VoidCallback onUpdate;
   final VoidCallback onAbout;
 
@@ -94,6 +96,12 @@ class MyPageContent extends StatelessWidget {
                   title: '数据与备份',
                   subtitle: '导出、恢复与本机快照',
                   onTap: onBackup,
+                ),
+                _MyRow(
+                  icon: Icons.delete_outline,
+                  title: '回收站',
+                  subtitle: '解锁后查看和恢复已删除账单',
+                  onTap: onRecycleBin,
                 ),
               ],
             ),
@@ -143,7 +151,7 @@ class _AccountCard extends StatelessWidget {
             gradient: LinearGradient(
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,
-              colors: [Color(0xFF2D604F), Color(0xFF1F473D)],
+              colors: [forest, Color(0xFF173E32)],
             ),
           ),
           child: MergeSemantics(
@@ -296,7 +304,7 @@ class _MyRow extends StatelessWidget {
     horizontalTitleGap: 12,
     leading: DecoratedBox(
       decoration: BoxDecoration(
-        color: const Color(0xFFEAF1E7),
+        color: greenSurface,
         borderRadius: BorderRadius.circular(13),
       ),
       child: SizedBox.square(

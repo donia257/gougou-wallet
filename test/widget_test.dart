@@ -26,6 +26,19 @@ class MemoryRepository extends LedgerRepository {
     data = ledger;
   }
 
+  Set<String> removedBills = {};
+
+  @override
+  Future<Ledger> moveToRecycleBin(Ledger expected, Set<String> entryIds) async {
+    removedBills = Set.of(entryIds);
+    data = expected.copyWith(
+      entries: expected.entries
+          .where((entry) => !entryIds.contains(entry.id))
+          .toList(),
+    );
+    return data;
+  }
+
   @override
   Future<List<RecoverySnapshot>> snapshots() async => [];
 
@@ -39,7 +52,7 @@ class FakeUpdateService extends UpdateService {
   @override
   Future<GithubRelease> latest() async {
     calls++;
-    return const GithubRelease(tag: 'v0.4.2', notes: '更新内容');
+    return const GithubRelease(tag: 'v0.5.1', notes: '更新内容');
   }
 }
 
@@ -55,6 +68,57 @@ void main() {
     await (FontLoader(
       'DailyChinese',
     )..addFont(rootBundle.load('assets/fonts/NotoSansSC-bundled.ttf'))).load();
+  });
+  testWidgets('long press opens bulk selection and moves the selected bills', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 860);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final now = DateTime.now();
+    final repository = MemoryRepository(
+      Ledger.empty().copyWith(
+        entries: [
+          for (var i = 0; i < 3; i++)
+            LedgerEntry(
+              id: 'bulk-$i',
+              type: EntryType.expense,
+              cents: (i + 1) * 100,
+              category: 'expense-0',
+              date: now.subtract(Duration(minutes: i)),
+              accountId: 'cash',
+              note: '选择测试 $i',
+            ),
+        ],
+      ),
+    );
+    await tester.pumpWidget(DailyApp(home: LedgerHome(repository: repository)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('账单'));
+    await tester.pumpAndSettle();
+    final first = find.byKey(const ValueKey('entry-bulk-0'));
+    await tester.scrollUntilVisible(
+      first,
+      180,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.longPress(first);
+    await tester.pumpAndSettle();
+    expect(find.text('已选择 1 笔'), findsOneWidget);
+    await tester.tap(find.text('全选'));
+    await tester.pumpAndSettle();
+    expect(find.text('已选择 3 笔'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('select-bulk-2')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('移到回收站'));
+    await tester.pumpAndSettle();
+    expect(find.text('将 2 笔账单移到回收站？'), findsOneWidget);
+    await tester.tap(find.text('确定'));
+    await tester.pumpAndSettle();
+    expect(repository.removedBills, {'bulk-0', 'bulk-1'});
+    expect(repository.data.entries.single.id, 'bulk-2');
+    expect(find.text('已将 2 笔账单移到回收站'), findsOneWidget);
   });
   testWidgets('home, entry save, filters and settings work on a small phone', (
     tester,
@@ -287,7 +351,7 @@ void main() {
       await tester.tap(find.widgetWithText(FilledButton, '检查更新'));
       await tester.pumpAndSettle();
       expect(service.calls, 1);
-      expect(find.text('发现新版本 v0.4.2'), findsOneWidget);
+      expect(find.text('发现新版本 v0.5.1'), findsOneWidget);
       expect(find.text('到 GitHub 下载新版'), findsOneWidget);
     },
   );

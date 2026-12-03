@@ -1,5 +1,9 @@
 import 'dart:convert';
+import 'dart:isolate';
+import 'dart:math';
+import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as path;
 import 'package:sqflite/sqflite.dart';
 
@@ -18,6 +22,37 @@ class RecoverySnapshot {
   final Ledger ledger;
 }
 
+class RecycleBinAccess {
+  const RecycleBinAccess._(this._repository);
+  final LedgerRepository _repository;
+}
+
+class DeletedEntry {
+  const DeletedEntry({
+    required this.id,
+    required this.entry,
+    required this.removedAt,
+    required this.category,
+    required this.account,
+  });
+
+  final int id;
+  final LedgerEntry entry;
+  final DateTime removedAt;
+  final String category;
+  final String account;
+
+  factory DeletedEntry._fromRow(Map<String, Object?> row) => DeletedEntry(
+    id: row['id'] as int,
+    entry: LedgerEntry.fromJson(
+      jsonDecode(row['entry'] as String) as Map<String, dynamic>,
+    ),
+    removedAt: DateTime.parse(row['removed_at'] as String),
+    category: row['category'] as String,
+    account: row['account'] as String,
+  );
+}
+
 class LedgerRepository {
   LedgerRepository({DatabaseFactory? factory, String? databasePath})
     : _providedFactory = factory,
@@ -31,17 +66,19 @@ class LedgerRepository {
     _database ??= await _factory.openDatabase(
       _path ?? path.join(await getDatabasesPath(), 'daily_ledger.db'),
       options: OpenDatabaseOptions(
-        version: 3,
+        version: 4,
         onCreate: (db, version) async {
           await db.execute(
             'CREATE TABLE ledger (id INTEGER PRIMARY KEY CHECK(id = 1), data TEXT NOT NULL)',
           );
           await _createSnapshots(db);
           await _createSyncState(db);
+          await _createRecycleBin(db);
         },
         onUpgrade: (db, oldVersion, newVersion) async {
           if (oldVersion < 2) await _createSnapshots(db);
-          await _createSyncState(db);
+          if (oldVersion < 3) await _createSyncState(db);
+          if (oldVersion < 4) await _createRecycleBin(db);
         },
       ),
     );
@@ -55,6 +92,173 @@ class LedgerRepository {
     'CREATE TABLE cloud_sync (id INTEGER PRIMARY KEY CHECK(id = 1), '
     'username TEXT NOT NULL, baseline TEXT, completed_at TEXT)',
   );
+
+  static Future<void> _createRecycleBin(DatabaseExecutor db) async {
+    await db.execute(
+      'CREATE TABLE recycle_bin (id INTEGER PRIMARY KEY AUTOINCREMENT, '
+      'removed_at TEXT NOT NULL, entry TEXT NOT NULL, '
+      'category TEXT NOT NULL, account TEXT NOT NULL)',
+    );
+    await db.execute(
+      'CREATE TABLE recycle_bin_password (id INTEGER PRIMARY KEY CHECK(id = 1), '
+      'salt BLOB NOT NULL, verifier BLOB NOT NULL, rounds INTEGER NOT NULL)',
+    );
+  }
+
+  Future<bool> hasRecycleBinPassword() async {
+    await _openDatabase();
+    return (await _database!.query(
+      'recycle_bin_password',
+      columns: ['id'],
+    )).isNotEmpty;
+  }
+
+  Future<RecycleBinAccess?> unlockRecycleBin(
+    String password, {
+    required bool create,
+  }) async {
+    final length = password.runes.length;
+    if (length < 6 || length > 64) {
+      throw const FormatException('密码须为 6–64 个字符');
+    }
+    await _openDatabase();
+    final db = _database!;
+    final rows = await db.query('recycle_bin_password');
+    if (create != rows.isEmpty) return null;
+    if (create) {
+      final random = Random.secure();
+      final salt = Uint8List.fromList(
+        List.generate(16, (_) => random.nextInt(256)),
+      );
+      const rounds = 600000;
+      final verifier = await Isolate.run(
+        () => _recycleVerifier(password, salt, rounds),
+      );
+      return db.transaction((txn) async {
+        if ((await txn.query(
+          'recycle_bin_password',
+          columns: ['id'],
+        )).isNotEmpty) {
+          return null;
+        }
+        await txn.insert('recycle_bin_password', {
+          'id': 1,
+          'salt': salt,
+          'verifier': verifier,
+          'rounds': rounds,
+        });
+        return RecycleBinAccess._(this);
+      });
+    }
+    final salt = rows.single['salt'] as Uint8List;
+    final rounds = rows.single['rounds'] as int;
+    final stored = rows.single['verifier'] as Uint8List;
+    final verifier = await Isolate.run(
+      () => _recycleVerifier(password, salt, rounds),
+    );
+    var difference = 0;
+    for (var i = 0; i < verifier.length; i++) {
+      difference |= verifier[i] ^ stored[i];
+    }
+    return difference == 0 ? RecycleBinAccess._(this) : null;
+  }
+
+  Future<Ledger> moveToRecycleBin(Ledger expected, Set<String> entryIds) async {
+    await _openDatabase();
+    return _database!.transaction((db) async {
+      final current = await _requireCurrentLedger(db, expected);
+      final removed = current.entries
+          .where((entry) => entryIds.contains(entry.id))
+          .toList();
+      if (removed.length != entryIds.length || removed.isEmpty) {
+        throw const FormatException('所选账单已变更，请返回账单页后重试');
+      }
+      final now = DateTime.now().toIso8601String();
+      final archive = db.batch();
+      for (final entry in removed) {
+        final account = current.accountName(entry.accountId);
+        archive.insert('recycle_bin', {
+          'removed_at': now,
+          'entry': jsonEncode(entry.toJson()),
+          'category': current.categoryName(entry),
+          'account': entry.toAccountId == null
+              ? account
+              : '$account → ${current.accountName(entry.toAccountId!)}',
+        });
+      }
+      await archive.commit(noResult: true);
+      final next = current.copyWith(
+        entries: current.entries
+            .where((entry) => !entryIds.contains(entry.id))
+            .toList(),
+      );
+      await _write(db, next);
+      return next;
+    });
+  }
+
+  Future<List<DeletedEntry>> readRecycleBin(RecycleBinAccess access) async {
+    _requireRecycleBinAccess(access);
+    await _openDatabase();
+    final rows = await _database!.query('recycle_bin', orderBy: 'id DESC');
+    return rows.map(DeletedEntry._fromRow).toList();
+  }
+
+  Future<Ledger> restoreRecycledEntry(
+    RecycleBinAccess access,
+    Ledger expected,
+    int deletedId,
+  ) async {
+    _requireRecycleBinAccess(access);
+    await _openDatabase();
+    return _database!.transaction((db) async {
+      final current = await _requireCurrentLedger(db, expected);
+      final rows = await db.query(
+        'recycle_bin',
+        where: 'id = ?',
+        whereArgs: [deletedId],
+      );
+      if (rows.isEmpty) throw const FormatException('这笔账单已恢复');
+      final original = DeletedEntry._fromRow(rows.single).entry;
+      final sameId = current.entries
+          .where((entry) => entry.id == original.id)
+          .firstOrNull;
+      var next = current;
+      if (sameId == null) {
+        next = current.copyWith(entries: [...current.entries, original]);
+        try {
+          next.validate();
+        } on FormatException {
+          throw const FormatException('原分类、账户或导入记录已变更，暂时无法恢复这笔账单');
+        }
+        await _write(db, next);
+      } else if (jsonEncode(sameId.toJson()) != jsonEncode(original.toJson())) {
+        throw const FormatException('账本已有同编号的账单，这笔记录已保留在回收站');
+      }
+      await db.delete('recycle_bin', where: 'id = ?', whereArgs: [deletedId]);
+      return next;
+    });
+  }
+
+  void _requireRecycleBinAccess(RecycleBinAccess access) {
+    if (!identical(access._repository, this)) {
+      throw StateError('Recycle bin must be unlocked');
+    }
+  }
+
+  Future<Ledger> _requireCurrentLedger(
+    DatabaseExecutor db,
+    Ledger expected,
+  ) async {
+    final rows = await db.query('ledger', columns: ['data']);
+    final current = rows.isEmpty
+        ? Ledger.empty()
+        : Ledger.decode(rows.single['data'] as String);
+    if (current.encode() != expected.encode()) {
+      throw const FormatException('账本已变更，请重试');
+    }
+    return current;
+  }
 
   Future<({String username, Ledger? baseline, DateTime? completedAt})?>
   readSyncState() async {
@@ -223,4 +427,18 @@ class LedgerRepository {
     await _database?.close();
     _database = null;
   }
+}
+
+// PBKDF2-HMAC-SHA256 with a single 32-byte output block.
+Uint8List _recycleVerifier(String password, Uint8List salt, int rounds) {
+  final hmac = Hmac(sha256, utf8.encode(password));
+  var block = hmac.convert([...salt, 0, 0, 0, 1]).bytes;
+  final output = Uint8List.fromList(block);
+  for (var round = 1; round < rounds; round++) {
+    block = hmac.convert(block).bytes;
+    for (var i = 0; i < output.length; i++) {
+      output[i] ^= block[i];
+    }
+  }
+  return output;
 }

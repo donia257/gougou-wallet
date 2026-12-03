@@ -142,9 +142,7 @@ Future<T?> showWalletChoices<T>(
           Padding(
             padding: const EdgeInsets.only(bottom: 8),
             child: Material(
-              color: selected == option.value
-                  ? const Color(0xFFE2EBDF)
-                  : Colors.white,
+              color: selected == option.value ? greenSelection : surfaceCard,
               borderRadius: BorderRadius.circular(18),
               clipBehavior: Clip.antiAlias,
               child: ListTile(
@@ -200,7 +198,7 @@ class WalletSegments<T> extends StatelessWidget {
   Widget build(BuildContext context) => Container(
     padding: const EdgeInsets.all(5),
     decoration: BoxDecoration(
-      color: const Color(0xFFE9EDE4),
+      color: greenSurface,
       borderRadius: BorderRadius.circular(21),
     ),
     child: Row(
@@ -662,8 +660,8 @@ class _WalletDateSheetState extends State<WalletDateSheet> {
                               color: endpoint
                                   ? forest
                                   : inside
-                                  ? const Color(0xFFE2EBDF)
-                                  : Colors.white,
+                                  ? greenSelection
+                                  : surfaceCard,
                               borderRadius: BorderRadius.circular(12),
                               clipBehavior: Clip.antiAlias,
                               child: InkWell(
@@ -788,7 +786,7 @@ Widget walletWheel({
     squeeze: 1.1,
     onSelectedItemChanged: onChanged,
     selectionOverlay: const CupertinoPickerDefaultSelectionOverlay(
-      background: Color(0x19245748),
+      background: Color(0x19185543),
     ),
     children: [for (var i = 0; i < count; i++) Center(child: Text(label(i)))],
   ),
