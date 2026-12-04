@@ -16,6 +16,9 @@ final _firstDay = DateTime(1900);
 DateTime _addDays(DateTime date, int days) =>
     DateTime(date.year, date.month, date.day + days);
 DateTime _monthOf(DateTime date) => DateTime(date.year, date.month);
+int _monthIndex(DateTime date) =>
+    (date.year - _firstDay.year) * 12 + date.month - 1;
+DateTime _indexedMonth(int index) => DateTime(_firstDay.year, index + 1);
 int _weekIndex(DateTime date) =>
     DateTime.utc(
       date.year,
@@ -46,9 +49,11 @@ class BillCalendarPage extends StatefulWidget {
     required this.onBrowseMonth,
     required this.onEdit,
     required this.onSelect,
+    required this.showAccounts,
   });
 
   final Ledger ledger;
+  final bool showAccounts;
   final List<LedgerEntry> entries;
   final Widget Function(List<LedgerEntry>) filters;
   final bool allDates;
@@ -71,6 +76,7 @@ class _BillCalendarPageState extends State<BillCalendarPage> {
   late DateTime _day = dayStart(widget.request?.date ?? DateTime.now());
   late DateTime _month = _monthOf(_day);
   DateTime? _placeholder;
+  DateTime? _expandedStart;
   late _BillLayout _layout;
   double _weekHeight = 72;
   bool _compact = false;
@@ -109,6 +115,7 @@ class _BillCalendarPageState extends State<BillCalendarPage> {
     _day = date;
     _month = _monthOf(date);
     _placeholder = date;
+    _expandedStart = null;
     _compact = true;
     _seeking = true;
     final serial = ++_scrollRequest;
@@ -181,6 +188,7 @@ class _BillCalendarPageState extends State<BillCalendarPage> {
       _day = date;
       _month = nextMonth;
       _placeholder = date;
+      _expandedStart = null;
       _compact = true;
       _seeking = true;
     });
@@ -191,6 +199,19 @@ class _BillCalendarPageState extends State<BillCalendarPage> {
         _goToDay(serial, animate: wasCompact && !monthChanged);
       }
     });
+  }
+
+  void _chooseHeatmapDay(DateTime date) {
+    ++_scrollRequest;
+    _seeking = false;
+    setState(() {
+      _day = date;
+      _month = _monthOf(date);
+      _placeholder = date;
+      _expandedStart = date;
+    });
+    _moveWeek(date, animate: false);
+    widget.onDateChanged(date);
   }
 
   Future<void> _goToDay(int serial, {required bool animate}) async {
@@ -224,6 +245,7 @@ class _BillCalendarPageState extends State<BillCalendarPage> {
       _month = _monthOf(date);
       _day = dayStart(date);
       _placeholder = null;
+      _expandedStart = null;
       _compact = false;
       _seeking = true;
     });
@@ -237,6 +259,11 @@ class _BillCalendarPageState extends State<BillCalendarPage> {
   }
 
   void _changeMonth(DateTime month) {
+    if (month.isBefore(_firstDay) ||
+        month.isAfter(_lastDay) ||
+        month == _month) {
+      return;
+    }
     widget.onBrowseMonth();
     final now = dayStart(DateTime.now());
     _showMonth(_monthOf(now) == _monthOf(month) ? now : _monthOf(month));
@@ -252,10 +279,16 @@ class _BillCalendarPageState extends State<BillCalendarPage> {
 
   @override
   Widget build(BuildContext context) {
-    final entries = widget.allDates || widget.range != null
+    final monthEntries = widget.allDates || widget.range != null
         ? widget.entries
         : widget.entries
               .where((entry) => _monthOf(entry.date) == _month)
+              .toList();
+    final start = _expandedStart;
+    final entries = start == null
+        ? monthEntries
+        : monthEntries
+              .where((entry) => !dayStart(entry.date).isAfter(start))
               .toList();
     final totals = dailyExpenses(widget.ledger.entries);
     final maximum = _monthMaximum(totals, _month);
@@ -307,10 +340,11 @@ class _BillCalendarPageState extends State<BillCalendarPage> {
                           totals: totals,
                           maximum: maximum,
                           onPickMonth: _pickMonth,
+                          onBrowse: _changeMonth,
                           onStep: (step) => _changeMonth(
                             DateTime(_month.year, _month.month + step),
                           ),
-                          onDay: _chooseDay,
+                          onDay: _chooseHeatmapDay,
                         ),
                       ),
                       SliverToBoxAdapter(
@@ -461,6 +495,7 @@ class _BillCalendarPageState extends State<BillCalendarPage> {
       return WalletLedgerRow(
         entry: entry,
         ledger: widget.ledger,
+        showAccounts: widget.showAccounts,
         onTap: widget.onEdit == null ? null : () => widget.onEdit!(entry),
         onLongPress: widget.onSelect == null
             ? null
@@ -604,7 +639,7 @@ class _BillLayout {
   }
 }
 
-class _MonthHeatmap extends StatelessWidget {
+class _MonthHeatmap extends StatefulWidget {
   const _MonthHeatmap({
     super.key,
     required this.month,
@@ -612,6 +647,7 @@ class _MonthHeatmap extends StatelessWidget {
     required this.totals,
     required this.maximum,
     required this.onPickMonth,
+    required this.onBrowse,
     required this.onStep,
     required this.onDay,
   });
@@ -619,14 +655,55 @@ class _MonthHeatmap extends StatelessWidget {
   final Map<String, int> totals;
   final int maximum;
   final VoidCallback onPickMonth;
+  final ValueChanged<DateTime> onBrowse;
   final ValueChanged<int> onStep;
   final ValueChanged<DateTime> onDay;
 
   @override
+  State<_MonthHeatmap> createState() => _MonthHeatmapState();
+}
+
+class _MonthHeatmapState extends State<_MonthHeatmap> {
+  late final _months = PageController(initialPage: _monthIndex(widget.month));
+
+  @override
+  void didUpdateWidget(_MonthHeatmap oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.month == oldWidget.month) return;
+    final target = _monthIndex(widget.month);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          !_months.hasClients ||
+          target != _monthIndex(widget.month)) {
+        return;
+      }
+      final current = _months.page?.round();
+      if (current == target) return;
+      if (current != null &&
+          (current - target).abs() == 1 &&
+          !MediaQuery.disableAnimationsOf(context)) {
+        unawaited(
+          _months.animateToPage(
+            target,
+            duration: const Duration(milliseconds: 200),
+            curve: Curves.easeOutCubic,
+          ),
+        );
+      } else {
+        _months.jumpToPage(target);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _months.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final first = _addDays(month, 1 - month.weekday);
-    final end = DateTime(month.year, month.month + 1, 0);
-    final rows = (month.weekday + end.day + 5) ~/ 7;
+    final month = widget.month;
     final height = math.max(
       36.0,
       MediaQuery.textScalerOf(context).scale(14) + 17,
@@ -642,7 +719,7 @@ class _MonthHeatmap extends StatelessWidget {
             children: [
               Expanded(
                 child: InkWell(
-                  onTap: onPickMonth,
+                  onTap: widget.onPickMonth,
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -664,8 +741,8 @@ class _MonthHeatmap extends StatelessWidget {
               ),
               WalletMonthControl(
                 month: month,
-                onStep: onStep,
-                onPick: onPickMonth,
+                onStep: widget.onStep,
+                onPick: widget.onPickMonth,
                 showLabel: false,
               ),
             ],
@@ -688,35 +765,55 @@ class _MonthHeatmap extends StatelessWidget {
               ],
             ),
           ),
-          for (var week = 0; week < rows; week++)
-            SizedBox(
-              height: height,
-              child: Row(
-                children: [
-                  for (var i = 0; i < 7; i++)
-                    Expanded(
-                      child: Padding(
-                        padding: EdgeInsets.only(
-                          right: i == 6 ? 0 : 4,
-                          bottom: 3,
-                        ),
-                        child: _HeatDay(
-                          date: _addDays(first, week * 7 + i),
-                          selected: selected,
-                          cents:
-                              totals[dayKey(_addDays(first, week * 7 + i))] ??
-                              0,
-                          maximum: maximum,
-                          inMonth:
-                              _addDays(first, week * 7 + i).month ==
-                              month.month,
-                          onDay: onDay,
+          SizedBox(
+            height: height * 6,
+            child: PageView.builder(
+              key: const ValueKey('bill-month-pages'),
+              controller: _months,
+              itemCount: _monthIndex(_lastDay) + 1,
+              onPageChanged: (index) => widget.onBrowse(_indexedMonth(index)),
+              itemBuilder: (context, index) {
+                final pageMonth = _indexedMonth(index);
+                final first = _addDays(pageMonth, 1 - pageMonth.weekday);
+                final maximum = _monthMaximum(widget.totals, pageMonth);
+                return Column(
+                  children: [
+                    for (var week = 0; week < 6; week++)
+                      SizedBox(
+                        height: height,
+                        child: Row(
+                          children: [
+                            for (var i = 0; i < 7; i++)
+                              Expanded(
+                                child: Padding(
+                                  padding: EdgeInsets.only(
+                                    right: i == 6 ? 0 : 4,
+                                    bottom: 3,
+                                  ),
+                                  child: _HeatDay(
+                                    date: _addDays(first, week * 7 + i),
+                                    selected: widget.selected,
+                                    cents:
+                                        widget.totals[dayKey(
+                                          _addDays(first, week * 7 + i),
+                                        )] ??
+                                        0,
+                                    maximum: maximum,
+                                    inMonth:
+                                        _addDays(first, week * 7 + i).month ==
+                                        pageMonth.month,
+                                    onDay: widget.onDay,
+                                  ),
+                                ),
+                              ),
+                          ],
                         ),
                       ),
-                    ),
-                ],
-              ),
+                  ],
+                );
+              },
             ),
+          ),
           const SizedBox(height: 5),
           Row(
             children: [
@@ -737,7 +834,7 @@ class _MonthHeatmap extends StatelessWidget {
                 ),
               Flexible(
                 child: Text(
-                  yuan(maximum),
+                  yuan(widget.maximum),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(color: muted, fontSize: 10),

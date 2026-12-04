@@ -16,7 +16,9 @@ class BillImportPage extends StatefulWidget {
     super.key,
     required this.currentLedger,
     required this.onCommit,
+    this.showAccounts = true,
   });
+  final bool showAccounts;
   final Ledger Function() currentLedger;
   final Future<bool> Function(Ledger, String) onCommit;
   @override
@@ -54,6 +56,7 @@ class _BillImportPageState extends State<BillImportPage> {
           preview: preview!,
           currentLedger: widget.currentLedger,
           onCommit: widget.onCommit,
+          showAccounts: widget.showAccounts,
         ),
       ),
     );
@@ -184,7 +187,9 @@ class BillImportPreviewPage extends StatefulWidget {
     required this.preview,
     required this.currentLedger,
     required this.onCommit,
+    this.showAccounts = true,
   });
+  final bool showAccounts;
   final ImportPreview preview;
   final Ledger Function() currentLedger;
   final Future<bool> Function(Ledger, String) onCommit;
@@ -246,7 +251,8 @@ class _BillImportPreviewPageState extends State<BillImportPreviewPage> {
     if (!await confirmAction(
       context,
       '确认导入 ${selected.length} 笔？',
-      '所选交易将追加到「${ledger.accountName(account)}」。未勾选、重复及排除项不会写入。导入前会保留本机恢复快照。',
+      '${widget.showAccounts ? '所选交易将追加到「${ledger.accountName(account)}」。' : ''}'
+          '未勾选、重复及排除项不会写入。导入前会保留本机恢复快照。',
     )) {
       return;
     }
@@ -327,31 +333,36 @@ class _BillImportPreviewPageState extends State<BillImportPreviewPage> {
                     ),
                   ),
                   const SizedBox(height: 12),
-                  WalletSelectField(
-                    label: '全部所选交易记入账户',
-                    value: ledger.accountName(account),
-                    icon: Icons.account_balance_wallet_outlined,
-                    onTap: busy
-                        ? null
-                        : () async {
-                            final value = await showWalletChoices<String>(
-                              context,
-                              title: '选择入账账户',
-                              selected: account,
-                              options: ledger.accounts
-                                  .map((a) => WalletOption(a.id, a.name))
-                                  .toList(),
-                            );
-                            if (mounted && value != null) {
-                              setState(() => account = value);
-                            }
-                          },
-                  ),
+                  if (widget.showAccounts)
+                    WalletSelectField(
+                      label: '全部所选交易记入账户',
+                      value: ledger.accountName(account),
+                      icon: Icons.account_balance_wallet_outlined,
+                      onTap: busy
+                          ? null
+                          : () async {
+                              final value = await showWalletChoices<String>(
+                                context,
+                                title: '选择入账账户',
+                                selected: account,
+                                options: ledger.accounts
+                                    .map((a) => WalletOption(a.id, a.name))
+                                    .toList(),
+                              );
+                              if (mounted && value != null) {
+                                setState(() => account = value);
+                              }
+                            },
+                    ),
                   const SizedBox(height: 8),
-                  const Text(
-                    '支付平台不一定是实际扣款账户；如包含多张银行卡，可分次勾选后导入。分类默认使用“其他”，可逐笔或批量调整。'
-                    '待核对项默认不选，退款相关记录不自动入账。',
-                    style: TextStyle(color: muted, fontSize: 12, height: 1.7),
+                  Text(
+                    '${widget.showAccounts ? '支付平台不一定是实际扣款账户；如包含多张银行卡，可分次勾选后导入。' : ''}'
+                    '分类默认使用“其他”，可逐笔或批量调整。待核对项默认不选，退款相关记录不自动入账。',
+                    style: const TextStyle(
+                      color: muted,
+                      fontSize: 12,
+                      height: 1.7,
+                    ),
                   ),
                   Wrap(
                     spacing: 8,

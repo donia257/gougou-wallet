@@ -1,6 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'ledger.dart';
+import 'recycle_biometrics.dart';
 import 'repository.dart';
 import 'ui.dart';
 
@@ -9,16 +13,19 @@ class RecycleBinPage extends StatefulWidget {
     super.key,
     required this.repository,
     required this.onRestore,
+    this.showAccounts = true,
   });
 
   final LedgerRepository repository;
   final Future<bool> Function(RecycleBinAccess, int) onRestore;
+  final bool showAccounts;
 
   @override
   State<RecycleBinPage> createState() => _RecycleBinPageState();
 }
 
-class _RecycleBinPageState extends State<RecycleBinPage> {
+class _RecycleBinPageState extends State<RecycleBinPage>
+    with WidgetsBindingObserver {
   final password = TextEditingController();
   final confirmation = TextEditingController();
   final form = GlobalKey<FormState>();
@@ -27,10 +34,30 @@ class _RecycleBinPageState extends State<RecycleBinPage> {
   List<DeletedEntry> entries = [];
   bool busy = false;
   bool obscured = true;
+  bool prompting = false;
   String? error;
+  RecycleBiometricStatus? biometrics;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    unawaited(refreshBiometrics());
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) unawaited(refreshBiometrics());
+  }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    if (prompting) {
+      unawaited(
+        widget.repository.recycleBiometrics.cancel().catchError((Object _) {}),
+      );
+    }
     password.dispose();
     confirmation.dispose();
     super.dispose();
@@ -55,19 +82,94 @@ class _RecycleBinPageState extends State<RecycleBinPage> {
         });
         return;
       }
-      final records = await widget.repository.readRecycleBin(result);
-      if (!mounted) return;
-      password.clear();
-      confirmation.clear();
-      FocusScope.of(context).unfocus();
-      setState(() {
-        access = result;
-        entries = records;
-      });
+      await open(result);
     } catch (_) {
       if (mounted) setState(() => error = '暂时无法打开回收站，请重试');
     } finally {
       if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> open(RecycleBinAccess session) async {
+    final records = await widget.repository.readRecycleBin(session);
+    if (!mounted) return;
+    password.clear();
+    confirmation.clear();
+    FocusScope.of(context).unfocus();
+    setState(() {
+      access = session;
+      entries = records;
+    });
+  }
+
+  Future<void> refreshBiometrics() async {
+    try {
+      final status = await widget.repository.recycleBiometrics.status();
+      if (mounted) setState(() => biometrics = status);
+    } on PlatformException {
+      // The password remains available while Android's biometric service is unavailable.
+    }
+  }
+
+  Future<void> unlockWithFingerprint() async {
+    if (busy) return;
+    FocusScope.of(context).unfocus();
+    setState(() {
+      busy = true;
+      prompting = true;
+      error = null;
+    });
+    try {
+      final session = await widget.repository.unlockRecycleBinWithFingerprint();
+      if (mounted && session != null) {
+        await open(session);
+      } else if (mounted) {
+        setState(() => error = '指纹验证未完成，也可使用回收站密码解锁');
+      }
+    } on PlatformException catch (failure) {
+      if (mounted) setState(() => error = failure.message ?? '请使用回收站密码解锁');
+    } catch (_) {
+      if (mounted) setState(() => error = '暂时无法打开回收站，请重试');
+    } finally {
+      prompting = false;
+      if (mounted) {
+        setState(() => busy = false);
+        unawaited(refreshBiometrics());
+      }
+    }
+  }
+
+  Future<void> changeFingerprint(bool enable) async {
+    final session = access;
+    if (busy || session == null) return;
+    setState(() {
+      busy = true;
+      prompting = enable;
+    });
+    try {
+      final changed = await widget.repository.changeRecycleBinFingerprint(
+        session,
+        enable: enable,
+      );
+      if (mounted && changed) {
+        showMessage(context, enable ? '已启用指纹解锁' : '已关闭指纹解锁');
+      }
+    } on PlatformException catch (failure) {
+      if (mounted) showMessage(context, failure.message ?? '暂时无法设置指纹');
+    } finally {
+      prompting = false;
+      if (mounted) {
+        setState(() => busy = false);
+        unawaited(refreshBiometrics());
+      }
+    }
+  }
+
+  Future<void> openFingerprintSettings() async {
+    try {
+      await widget.repository.recycleBiometrics.openSettings();
+    } on PlatformException {
+      if (mounted) showMessage(context, '请在手机设置中录入指纹后重试');
     }
   }
 
@@ -118,12 +220,38 @@ class _RecycleBinPageState extends State<RecycleBinPage> {
     itemCount: entries.length + 1,
     itemBuilder: (context, index) {
       if (index == 0) {
-        return entries.isEmpty
-            ? emptyState('回收站为空', '从账单删除的记录会保存在这里。')
-            : const Padding(
+        final status = biometrics;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (access?.passwordVerified == true && status?.supported == true)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.fingerprint, color: forest),
+                title: Text(status!.enabled ? '关闭指纹解锁' : '设置指纹解锁'),
+                subtitle: Text(
+                  status.enabled
+                      ? '下次可以用指纹打开回收站'
+                      : status.available
+                      ? '使用手机已录入的指纹'
+                      : '先在手机设置中录入指纹',
+                ),
+                trailing: const Icon(Icons.chevron_right_rounded, color: muted),
+                onTap: busy
+                    ? null
+                    : status.enabled || status.available
+                    ? () => changeFingerprint(!status.enabled)
+                    : openFingerprintSettings,
+              ),
+            if (entries.isEmpty)
+              emptyState('回收站为空', '从账单删除的记录会保存在这里。')
+            else
+              const Padding(
                 padding: EdgeInsets.only(bottom: 8),
                 child: Text('仅保存在本机', style: TextStyle(color: muted)),
-              );
+              ),
+          ],
+        );
       }
       final record = entries[index - 1];
       return ListTile(
@@ -135,7 +263,7 @@ class _RecycleBinPageState extends State<RecycleBinPage> {
           overflow: TextOverflow.ellipsis,
         ),
         subtitle: Text(
-          '¥ ${money(record.entry.cents)} · ${record.account}\n'
+          '¥ ${money(record.entry.cents)}${widget.showAccounts ? ' · ${record.account}' : ''}\n'
           '记账 ${dayKey(record.entry.date)} · 删除 ${dayKey(record.removedAt)}',
         ),
         trailing: TextButton(
@@ -239,6 +367,16 @@ class _RecycleBinPageState extends State<RecycleBinPage> {
                 ),
               ),
             ),
+            if (!create &&
+                biometrics?.enabled == true &&
+                biometrics?.available == true) ...[
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: busy ? null : unlockWithFingerprint,
+                icon: const Icon(Icons.fingerprint),
+                label: const Text('指纹解锁'),
+              ),
+            ],
           ],
         ),
       ),

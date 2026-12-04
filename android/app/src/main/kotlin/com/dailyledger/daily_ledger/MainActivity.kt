@@ -1,12 +1,12 @@
 package com.dailyledger.daily_ledger
 
 import android.content.Intent
-import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.StandardMethodCodec
 
-class MainActivity : FlutterActivity() {
+class MainActivity : FlutterFragmentActivity() {
     private var ocr: ChineseOcrHandler? = null
     private var shares: ImageShareHandler? = null
 
@@ -18,6 +18,26 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "wangwang_wallet/cloud_session")
             .setMethodCallHandler(CloudSessionStore(this))
         val messenger = flutterEngine.dartExecutor.binaryMessenger
+        val preferences = getSharedPreferences("wallet_preferences", MODE_PRIVATE)
+        MethodChannel(messenger, "wangwang_wallet/preferences",
+            StandardMethodCodec.INSTANCE, messenger.makeBackgroundTaskQueue())
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "readAccountBreakdown" ->
+                        result.success(preferences.getBoolean("account_breakdown", false))
+                    "writeAccountBreakdown" -> {
+                        val enabled = call.arguments as? Boolean
+                        if (enabled != null && preferences.edit().putBoolean("account_breakdown", enabled).commit()) {
+                            result.success(null)
+                        } else {
+                            result.error("preferences", "设置未保存，请重试", null)
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        MethodChannel(messenger, "wangwang_wallet/recycle_biometrics")
+            .setMethodCallHandler(RecycleBiometricHandler(this, preferences))
         MethodChannel(messenger, "wangwang_wallet/android_update",
             StandardMethodCodec.INSTANCE, messenger.makeBackgroundTaskQueue())
             .setMethodCallHandler(AndroidUpdateHandler(this))

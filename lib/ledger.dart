@@ -322,6 +322,7 @@ class Ledger {
     String? accountId,
     String? categoryId,
     String query = '',
+    bool searchAccounts = true,
   }) {
     final first = dayKey(start);
     final last = dayKey(end);
@@ -338,7 +339,8 @@ class Ledger {
                   e.accountId == accountId ||
                   e.toAccountId == accountId) &&
               (categoryId == null || e.category == categoryId) &&
-              '${e.note} ${categoryNames[e.category] ?? '转账'} ${accountNames[e.accountId]} ${accountNames[e.toAccountId] ?? ''}'
+              '${e.note} ${categoryNames[e.category] ?? '转账'}'
+                      '${searchAccounts ? " ${accountNames[e.accountId] ?? ''} ${accountNames[e.toAccountId] ?? ''}" : ''}'
                   .toLowerCase()
                   .contains(search),
         )

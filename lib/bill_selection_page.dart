@@ -10,11 +10,13 @@ class BillSelectionPage extends StatefulWidget {
     required this.entries,
     required this.initialId,
     required this.onDelete,
+    this.showAccounts = true,
   });
 
   final Ledger ledger;
   final List<LedgerEntry> entries;
   final String initialId;
+  final bool showAccounts;
   final Future<bool> Function(Set<String>) onDelete;
 
   @override
@@ -82,7 +84,11 @@ class _BillSelectionPageState extends State<BillSelectionPage> {
                 overflow: TextOverflow.ellipsis,
               ),
               subtitle: Text(
-                '${dayKey(entry.date)} · $label · ${ledger.accountName(entry.accountId)}',
+                [
+                  dayKey(entry.date),
+                  label,
+                  if (widget.showAccounts) ledger.accountName(entry.accountId),
+                ].join(' · '),
               ),
               secondary: Text('¥ ${money(entry.cents)}'),
               onChanged: saving

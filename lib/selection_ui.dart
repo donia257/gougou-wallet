@@ -2,6 +2,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'ledger.dart';
 import 'ui.dart';
+import 'wallet_overview.dart' show walletLine;
 
 class WalletOption<T> {
   const WalletOption(this.value, this.label, {this.icon, this.enabled = true});
@@ -319,50 +320,83 @@ class WalletFilterCell extends StatelessWidget {
     required this.label,
     required this.value,
     required this.onTap,
+    required this.icon,
     this.active = false,
-    this.detail,
   });
-  final String? detail;
   final String label, value;
+  final IconData icon;
   final VoidCallback? onTap;
   final bool active;
   @override
-  Widget build(BuildContext context) => Tooltip(
-    message: '$label：${detail ?? value}',
-    child: Semantics(
-      button: true,
-      label: '$label：${detail ?? value}',
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(16),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 17),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Flexible(
-                child: Text(
-                  value,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: onTap == null ? muted : forest,
-                    fontSize: 11,
-                    fontWeight: active ? FontWeight.w800 : FontWeight.w600,
+  Widget build(BuildContext context) {
+    final enabled = onTap != null;
+    final color = enabled ? forest : muted;
+    return Tooltip(
+      message: '$label：$value',
+      excludeFromSemantics: true,
+      child: Semantics(
+        button: true,
+        enabled: enabled,
+        selected: active,
+        label: '$label：$value',
+        child: Material(
+          color: active ? greenSelection : greenSurface,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(11),
+            side: BorderSide(color: active ? forest : walletLine),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: onTap,
+            child: ExcludeSemantics(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 5),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 36),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(icon, size: 12, color: color),
+                          const SizedBox(width: 3),
+                          Flexible(
+                            child: Text(
+                              label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: color,
+                                fontSize: 10,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      Text(
+                        value,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: color,
+                          fontSize: 10,
+                          fontWeight: active
+                              ? FontWeight.w800
+                              : FontWeight.w500,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ),
-              const Icon(
-                Icons.keyboard_arrow_down_rounded,
-                size: 14,
-                color: muted,
-              ),
-            ],
+            ),
           ),
         ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 DateTimeRange walletAllDates() =>

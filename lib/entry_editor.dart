@@ -21,6 +21,7 @@ class EntryEditor extends StatefulWidget {
     this.initialDate,
     this.startWithReceipt = false,
     this.onScanningChanged,
+    this.showAccounts = true,
   });
   final Ledger ledger;
   final LedgerEntry? entry;
@@ -32,6 +33,7 @@ class EntryEditor extends StatefulWidget {
   final String? initialImagePath;
   final DateTime? initialDate;
   final bool startWithReceipt;
+  final bool showAccounts;
   final ValueChanged<bool>? onScanningChanged;
   @override
   State<EntryEditor> createState() => _EntryEditorState();
@@ -480,11 +482,13 @@ class _EntryEditorState extends State<EntryEditor> {
                           options: [
                             const WalletOption(EntryType.expense, '支出'),
                             const WalletOption(EntryType.income, '收入'),
-                            WalletOption(
-                              EntryType.transfer,
-                              '转账',
-                              enabled: widget.ledger.accounts.length > 1,
-                            ),
+                            if (widget.showAccounts ||
+                                widget.entry?.type == EntryType.transfer)
+                              WalletOption(
+                                EntryType.transfer,
+                                '转账',
+                                enabled: widget.ledger.accounts.length > 1,
+                              ),
                           ],
                           selected: type,
                           onChanged: locked
@@ -566,21 +570,23 @@ class _EntryEditorState extends State<EntryEditor> {
                         const SizedBox(height: 6),
                         if (type != EntryType.transfer) categoryGrid(),
                         const SizedBox(height: 7),
-                        _EntryField(
-                          label: type == EntryType.transfer ? '转出账户' : '记入账户',
-                          value: widget.ledger.accountName(account),
-                          icon: Icons.keyboard_arrow_down_rounded,
-                          onTap: locked ? null : pickAccount,
-                        ),
-                        if (type == EntryType.transfer)
+                        if (widget.showAccounts) ...[
                           _EntryField(
-                            label: '转入账户',
-                            value: widget.ledger.accountName(destination),
+                            label: type == EntryType.transfer ? '转出账户' : '记入账户',
+                            value: widget.ledger.accountName(account),
                             icon: Icons.keyboard_arrow_down_rounded,
-                            onTap: locked
-                                ? null
-                                : () => pickAccount(incoming: true),
+                            onTap: locked ? null : pickAccount,
                           ),
+                          if (type == EntryType.transfer)
+                            _EntryField(
+                              label: '转入账户',
+                              value: widget.ledger.accountName(destination),
+                              icon: Icons.keyboard_arrow_down_rounded,
+                              onTap: locked
+                                  ? null
+                                  : () => pickAccount(incoming: true),
+                            ),
+                        ],
                         Row(
                           children: [
                             Expanded(

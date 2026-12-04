@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'cloud_password_dialog.dart';
 import 'cloud_sync.dart';
 import 'ledger.dart';
 import 'ui.dart';
@@ -79,13 +80,24 @@ class _CloudPageState extends State<CloudPage> {
   void _changeMode(bool creating) {
     if (creating == _creating || sync.working) return;
     FocusScope.of(context).unfocus();
+    final username = _name.value;
+    _form.currentState?.reset();
+    _name.value = username;
+    _password.clear();
     setState(() {
       _creating = creating;
       _obscured = true;
-      _password.clear();
-      _form = GlobalKey<FormState>();
       _submittingMode = null;
     });
+  }
+
+  Future<void> _changePassword() async {
+    final changed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => CloudPasswordDialog(onSubmit: sync.changePassword),
+    );
+    if (mounted && changed == true) showMessage(context, '密码已更改');
   }
 
   @override
@@ -121,7 +133,9 @@ class _CloudPageState extends State<CloudPage> {
   );
 
   List<Widget> _login() {
-    final reduced = MediaQuery.disableAnimationsOf(context);
+    final duration = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : const Duration(milliseconds: 170);
     return [
       Container(
         height: 49,
@@ -135,9 +149,7 @@ class _CloudPageState extends State<CloudPage> {
           fit: StackFit.expand,
           children: [
             AnimatedAlign(
-              duration: reduced
-                  ? Duration.zero
-                  : const Duration(milliseconds: 175),
+              duration: duration,
               curve: Curves.easeOutCubic,
               alignment: _creating
                   ? Alignment.centerRight
@@ -186,62 +198,84 @@ class _CloudPageState extends State<CloudPage> {
         ),
       ),
       const SizedBox(height: 12),
-      AnimatedSwitcher(
-        duration: reduced ? Duration.zero : const Duration(milliseconds: 175),
-        transitionBuilder: (child, animation) => FadeTransition(
-          opacity: animation,
-          child: SlideTransition(
-            position: animation
-                .drive(CurveTween(curve: Curves.easeOutCubic))
-                .drive(Tween(begin: const Offset(0, .035), end: Offset.zero)),
-            child: child,
-          ),
+      AnimatedContainer(
+        duration: duration,
+        curve: Curves.easeOutCubic,
+        padding: const EdgeInsets.all(15),
+        decoration: BoxDecoration(
+          color: _creating ? greenSurface : forest,
+          border: Border.all(color: _creating ? walletLine : forest),
+          borderRadius: BorderRadius.circular(11),
         ),
-        child: Container(
-          key: ValueKey(_creating),
-          width: double.infinity,
-          padding: const EdgeInsets.all(15),
-          decoration: BoxDecoration(
-            color: _creating ? greenSurface : forest,
-            border: Border.all(color: _creating ? walletLine : forest),
-            borderRadius: BorderRadius.circular(11),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (!_creating) ...[
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(8),
-                  child: Image.asset(
-                    'assets/brand/wangwang-wallet-logo.png',
-                    width: 38,
-                    height: 38,
-                  ),
+        child: Row(
+          children: [
+            SizedBox.square(
+              dimension: 42,
+              child: _creating
+                  ? const DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: greenSelection,
+                        borderRadius: BorderRadius.all(Radius.circular(8)),
+                      ),
+                      child: Icon(
+                        Icons.person_add_alt_1_outlined,
+                        color: forest,
+                      ),
+                    )
+                  : ClipRRect(
+                      borderRadius: BorderRadius.circular(8),
+                      child: Image.asset(
+                        'assets/brand/wangwang-wallet-logo.png',
+                      ),
+                    ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: AnimatedSwitcher(
+                duration: duration,
+                switchInCurve: Curves.easeOut,
+                layoutBuilder: (current, previous) => Stack(
+                  alignment: Alignment.centerLeft,
+                  children: [
+                    for (final child in previous)
+                      ExcludeSemantics(child: child),
+                    ?current,
+                  ],
                 ),
-                const SizedBox(height: 8),
-              ],
-              Text(
-                _creating ? '创建账号' : '登录汪汪钱包',
-                style: TextStyle(
-                  fontSize: 24,
-                  fontWeight: FontWeight.w800,
-                  color: _creating ? ink : Colors.white,
+                child: Column(
+                  key: ValueKey(_creating),
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      _creating ? '创建账号' : '登录汪汪钱包',
+                      style: TextStyle(
+                        fontSize: 22,
+                        fontWeight: FontWeight.w800,
+                        color: _creating ? ink : Colors.white,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      _creating ? '注册后即可开启账本云同步。' : '同步已有账本，换设备也能继续记账。',
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: _creating ? muted : greenSelection,
+                      ),
+                    ),
+                  ],
                 ),
               ),
-              const SizedBox(height: 3),
-              Text(
-                _creating ? '注册后即可开启账本云同步。' : '同步已有账本，换设备也能继续记账。',
-                style: TextStyle(
-                  fontSize: 13,
-                  color: _creating ? muted : greenSelection,
-                ),
-              ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
       const SizedBox(height: 16),
-      _credentials(),
+      AnimatedSize(
+        duration: duration,
+        curve: Curves.easeOutCubic,
+        alignment: Alignment.topCenter,
+        child: _credentials(),
+      ),
       if (_submittingMode == _creating && sync.message != null) ...[
         const SizedBox(height: 8),
         Semantics(
@@ -327,6 +361,11 @@ class _CloudPageState extends State<CloudPage> {
           label: const Text('立即同步'),
         ),
       const Divider(height: 25, color: walletLine),
+      OutlinedButton.icon(
+        onPressed: sync.working ? null : _changePassword,
+        icon: const Icon(Icons.lock_outline_rounded),
+        label: const Text('更改密码'),
+      ),
       Align(
         alignment: Alignment.centerLeft,
         child: TextButton(

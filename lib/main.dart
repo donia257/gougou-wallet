@@ -24,6 +24,7 @@ import 'image_share_service.dart';
 import 'ocr_service.dart';
 import 'wallet_dashboard.dart';
 import 'wallet_overview.dart';
+import 'wallet_preferences.dart';
 
 final walletRouteObserver = RouteObserver<ModalRoute<dynamic>>();
 
@@ -158,6 +159,9 @@ class _LedgerHomeState extends State<LedgerHome>
   BillDayRequest? billRequest;
   bool allBillDates = false;
   bool billSearchOpen = false;
+  bool showAccounts = false;
+  bool savingAccountPreference = false;
+  bool _accountPreferenceChanged = false;
   DateTime month = DateTime(DateTime.now().year, DateTime.now().month);
   DateTimeRange? range;
   EntryType? filter;
@@ -171,6 +175,7 @@ class _LedgerHomeState extends State<LedgerHome>
     WidgetsBinding.instance.addObserver(this);
     imageShares.start(checkSharedImage);
     load();
+    unawaited(_loadAccountBreakdown());
   }
 
   @override
@@ -284,6 +289,32 @@ class _LedgerHomeState extends State<LedgerHome>
     }
   }
 
+  Future<void> _loadAccountBreakdown() async {
+    final enabled = await WalletPreferences.readAccountBreakdown();
+    if (mounted && !_accountPreferenceChanged && showAccounts != enabled) {
+      setState(() => showAccounts = enabled);
+    }
+  }
+
+  Future<void> setAccountBreakdown(bool enabled) async {
+    if (savingAccountPreference) return;
+    _accountPreferenceChanged = true;
+    setState(() => savingAccountPreference = true);
+    try {
+      await WalletPreferences.writeAccountBreakdown(enabled);
+      if (mounted) {
+        setState(() {
+          showAccounts = enabled;
+          if (!enabled) filterAccount = null;
+        });
+      }
+    } on PlatformException {
+      if (mounted) showMessage(context, '设置未保存，请重试');
+    } finally {
+      if (mounted) setState(() => savingAccountPreference = false);
+    }
+  }
+
   Future<bool> commit(Ledger next, {String? snapshotReason}) async {
     if (busy) return false;
     setState(() => busy = true);
@@ -393,6 +424,7 @@ class _LedgerHomeState extends State<LedgerHome>
         builder: (context) => BillSelectionPage(
           ledger: initialLedger,
           entries: entries,
+          showAccounts: showAccounts,
           initialId: first.id,
           onDelete: (ids) => changeRecycleBin(
             (_) => repository.moveToRecycleBin(initialLedger, ids),
@@ -407,6 +439,7 @@ class _LedgerHomeState extends State<LedgerHome>
     MaterialPageRoute<void>(
       builder: (context) => RecycleBinPage(
         repository: repository,
+        showAccounts: showAccounts,
         onRestore: (access, id) => changeRecycleBin(
           (current) => repository.restoreRecycledEntry(access, current, id),
         ),
@@ -428,6 +461,7 @@ class _LedgerHomeState extends State<LedgerHome>
       MaterialPageRoute<void>(
         builder: (context) => EntryEditor(
           ledger: ledger!,
+          showAccounts: showAccounts,
           entry: entry,
           copy: copy,
           initialDate: fromBills ? originalDay : null,
@@ -492,6 +526,7 @@ class _LedgerHomeState extends State<LedgerHome>
     MaterialPageRoute<void>(
       builder: (context) => BillImportPage(
         currentLedger: () => ledger!,
+        showAccounts: showAccounts,
         onCommit: (next, reason) => commit(next, snapshotReason: reason),
       ),
     ),
@@ -522,6 +557,7 @@ class _LedgerHomeState extends State<LedgerHome>
     accountId: filterAccount,
     categoryId: filterCategory,
     query: search.text,
+    searchAccounts: showAccounts,
   );
   void clearFilters() => setState(resetBillFilters);
 
@@ -616,6 +652,7 @@ class _LedgerHomeState extends State<LedgerHome>
                       children: [
                         WalletDayPage(
                           ledger: data,
+                          showAccounts: showAccounts,
                           onDay: (day) => openBills(day),
                           onReceipt: busy
                               ? null
@@ -627,6 +664,7 @@ class _LedgerHomeState extends State<LedgerHome>
                         ),
                         BillCalendarPage(
                           ledger: data,
+                          showAccounts: showAccounts,
                           entries: filteredEntries,
                           filters: billControls,
                           range: range,
@@ -809,6 +847,7 @@ class _LedgerHomeState extends State<LedgerHome>
             Expanded(
               child: WalletFilterCell(
                 label: '类型',
+                icon: Icons.tune_rounded,
                 value: filter == null
                     ? '全部类型'
                     : switch (filter!) {
@@ -820,19 +859,25 @@ class _LedgerHomeState extends State<LedgerHome>
                 onTap: pickType,
               ),
             ),
-            Expanded(
-              child: WalletFilterCell(
-                label: '账户',
-                value: filterAccount == null
-                    ? '全部账户'
-                    : ledger!.accountName(filterAccount!),
-                active: filterAccount != null,
-                onTap: pickAccount,
+            if (showAccounts) ...[
+              const SizedBox(width: 5),
+              Expanded(
+                child: WalletFilterCell(
+                  label: '账户',
+                  icon: Icons.account_balance_wallet_outlined,
+                  value: filterAccount == null
+                      ? '全部账户'
+                      : ledger!.accountName(filterAccount!),
+                  active: filterAccount != null,
+                  onTap: pickAccount,
+                ),
               ),
-            ),
+            ],
+            const SizedBox(width: 5),
             Expanded(
               child: WalletFilterCell(
                 label: '分类',
+                icon: Icons.category_outlined,
                 value: filterCategory == null
                     ? '全部分类'
                     : ledger!.categoryById(filterCategory!).name,
@@ -840,14 +885,12 @@ class _LedgerHomeState extends State<LedgerHome>
                 onTap: filter == EntryType.transfer ? null : pickCategory,
               ),
             ),
-          ],
-        ),
-        Row(
-          children: [
+            const SizedBox(width: 5),
             Expanded(
               child: WalletFilterCell(
                 key: const ValueKey('bill-date-filter'),
                 label: '日期',
+                icon: Icons.calendar_today_outlined,
                 value: allBillDates
                     ? '全部日期'
                     : range == null
@@ -857,50 +900,67 @@ class _LedgerHomeState extends State<LedgerHome>
                 onTap: pickRange,
               ),
             ),
-            if (active)
-              TextButton(onPressed: clearFilters, child: const Text('清除筛选')),
-            IconButton(
+            const SizedBox(width: 5),
+            IconButton.filledTonal(
               key: const ValueKey('bill-search-toggle'),
+              isSelected: billSearchOpen,
               tooltip: billSearchOpen ? '关闭搜索' : '搜索账单',
               onPressed: () => setState(() {
                 billSearchOpen = !billSearchOpen;
                 if (!billSearchOpen) search.clear();
               }),
-              icon: Icon(
-                billSearchOpen ? Icons.close_rounded : Icons.search_rounded,
-                size: 20,
+              style: IconButton.styleFrom(
+                minimumSize: const Size(44, 46),
+                backgroundColor: billSearchOpen ? forest : greenSurface,
+                foregroundColor: billSearchOpen ? Colors.white : forest,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(11),
+                ),
               ),
+              icon: const Icon(Icons.search_rounded, size: 20),
+              selectedIcon: const Icon(Icons.close_rounded, size: 20),
             ),
           ],
         ),
         if (billSearchOpen)
           Padding(
-            padding: const EdgeInsets.only(bottom: 8),
+            padding: const EdgeInsets.only(top: 8),
             child: TextField(
               controller: search,
-              decoration: const InputDecoration(
-                hintText: '搜索备注、分类或账户',
-                prefixIcon: Icon(Icons.search_rounded),
+              decoration: InputDecoration(
+                hintText: showAccounts ? '搜索备注、分类或账户' : '搜索备注或分类',
+                prefixIcon: const Icon(Icons.search_rounded),
               ),
               onChanged: (_) => setState(() {}),
             ),
           ),
-        Wrap(
-          spacing: 8,
-          runSpacing: 2,
+        Row(
           children: [
-            Text(
-              '共 ${bills.length} 笔',
-              style: const TextStyle(
-                color: ink,
-                fontWeight: FontWeight.w700,
-                fontSize: 12,
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 2,
+                  children: [
+                    Text(
+                      '共 ${bills.length} 笔',
+                      style: const TextStyle(
+                        color: ink,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 12,
+                      ),
+                    ),
+                    Text(
+                      '支出 ${yuan(expense)} · 收入 ${yuan(income)}',
+                      style: const TextStyle(color: muted, fontSize: 11),
+                    ),
+                  ],
+                ),
               ),
             ),
-            Text(
-              '支出 ${yuan(expense)} · 收入 ${yuan(income)}',
-              style: const TextStyle(color: muted, fontSize: 11),
-            ),
+            if (active)
+              TextButton(onPressed: clearFilters, child: const Text('清除筛选')),
           ],
         ),
       ],
@@ -914,6 +974,8 @@ class _LedgerHomeState extends State<LedgerHome>
       cloud: cloud,
       budgetMonth: currentMonth,
       budgetCents: ledger!.budgets[monthKey(currentMonth)],
+      showAccounts: showAccounts,
+      onAccountBreakdown: savingAccountPreference ? null : setAccountBreakdown,
       onAccount: busy ? null : openCloud,
       onCategories: busy
           ? null

@@ -72,6 +72,12 @@ class RegistrationCredentials(Credentials):
     password: str = Field(min_length=8, max_length=16)
 
 
+class PasswordUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    current_password: str = Field(min_length=8, max_length=128)
+    new_password: str = Field(min_length=8, max_length=16)
+
+
 class Snapshot(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     revision: int = Field(ge=0, le=2**53 - 1)
@@ -141,7 +147,7 @@ async def request_limits(request, call_next):
     if request.method in {"PUT", "POST"}:
         if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
             return JSONResponse({"detail": "JSON required"}, 415)
-        limit = MAX_BODY if request.method == "PUT" else 4096
+        limit = MAX_BODY if request.url.path == "/v1/ledger" else 4096
         data = bytearray()
         async for chunk in request.stream():
             if len(data) + len(chunk) > limit:
@@ -194,13 +200,53 @@ def account(authorization: Annotated[str | None, Header()] = None):
         return {"username": username}
 
 
+@app.put("/v1/account/password", status_code=204)
+def change_password(
+    data: PasswordUpdate,
+    request: Request,
+    authorization: Annotated[str | None, Header()] = None,
+):
+    with database() as db:
+        username, token_hash = authenticated(db, authorization)
+        salt, previous = db.execute(
+            "SELECT salt, password FROM users WHERE username = ?", (username,)
+        ).fetchone()
+    guard_auth(request, username)
+    current = limited_password(data.current_password, salt)
+    if not hmac.compare_digest(previous, current):
+        raise HTTPException(403, "incorrect current password")
+    if data.current_password == data.new_password:
+        raise HTTPException(422, "new password must differ")
+    new_salt = secrets.token_bytes(16)
+    replacement = limited_password(data.new_password, new_salt)
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        authenticated(db, authorization)
+        updated = db.execute(
+            "UPDATE users SET salt = ?, password = ? WHERE username = ? AND salt = ?",
+            (new_salt, replacement, username, salt),
+        )
+        if updated.rowcount != 1:
+            raise HTTPException(409, "password changed")
+        db.execute(
+            "DELETE FROM sessions WHERE username = ? AND token_hash != ?",
+            (username, token_hash),
+        )
+    return Response(status_code=204)
+
+
 @app.post("/v1/sessions")
 def login(data: Credentials, request: Request) -> Session:
     guard_auth(request, data.username)
     with database() as db:
         row = db.execute("SELECT salt, password FROM users WHERE username = ?", (data.username,)).fetchone()
-        password = limited_password(data.password, row[0] if row else dummy_salt)
-        if row is None or not hmac.compare_digest(row[1], password):
+    password = limited_password(data.password, row[0] if row else dummy_salt)
+    if row is None or not hmac.compare_digest(row[1], password):
+        raise HTTPException(401, "invalid credentials")
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        current = db.execute("SELECT salt FROM users WHERE username = ?", (data.username,)).fetchone()
+        if current is None or current[0] != row[0]:
             raise HTTPException(401, "invalid credentials")
         return create_session(db, data.username)
 

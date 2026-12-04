@@ -341,17 +341,24 @@ class WalletLedgerRow extends StatelessWidget {
     required this.onTap,
     this.onLongPress,
     this.timeline = false,
+    required this.showAccounts,
   });
   final LedgerEntry entry;
   final Ledger ledger;
   final VoidCallback? onTap, onLongPress;
   final bool timeline;
+  final bool showAccounts;
 
   @override
   Widget build(BuildContext context) {
     final category = ledger.categoryName(entry);
-    final account = ledger.accountName(entry.accountId);
     final destination = entry.toAccountId;
+    final details = [
+      category,
+      if (showAccounts)
+        '${ledger.accountName(entry.accountId)}'
+            '${destination == null ? '' : ' → ${ledger.accountName(destination)}'}',
+    ].join(' · ');
     return InkWell(
       key: ValueKey('entry-${entry.id}'),
       onTap: onTap,
@@ -398,7 +405,7 @@ class WalletLedgerRow extends StatelessWidget {
                       ),
                     ),
                     Text(
-                      '$category · $account${destination == null ? '' : ' → ${ledger.accountName(destination)}'}',
+                      details,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(fontSize: 10.5, color: muted),

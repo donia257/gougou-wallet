@@ -12,9 +12,11 @@ class WalletDayPage extends StatelessWidget {
     required this.onReceipt,
     required this.onEdit,
     required this.onBudget,
+    required this.showAccounts,
   });
 
   final Ledger ledger;
+  final bool showAccounts;
   final ValueChanged<DateTime> onDay;
   final VoidCallback? onReceipt, onBudget;
   final ValueChanged<LedgerEntry>? onEdit;
@@ -142,6 +144,7 @@ class WalletDayPage extends StatelessWidget {
                       ConstrainedBox(
                         constraints: const BoxConstraints(minHeight: 47),
                         child: WalletLedgerRow(
+                          showAccounts: showAccounts,
                           entry: entry,
                           ledger: ledger,
                           timeline: true,

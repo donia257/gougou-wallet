@@ -79,6 +79,7 @@ flutter {
 }
 
 dependencies {
+    implementation("androidx.biometric:biometric:1.1.0")
     // Bundled Chinese model: usable offline immediately, no Play Services download.
     implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
 }

@@ -13,6 +13,8 @@ class MyPageContent extends StatelessWidget {
     required this.cloud,
     required this.budgetMonth,
     required this.budgetCents,
+    required this.showAccounts,
+    required this.onAccountBreakdown,
     required this.onAccount,
     required this.onCategories,
     required this.onBudget,
@@ -26,6 +28,8 @@ class MyPageContent extends StatelessWidget {
   final CloudSyncController cloud;
   final DateTime budgetMonth;
   final int? budgetCents;
+  final bool showAccounts;
+  final ValueChanged<bool>? onAccountBreakdown;
   final VoidCallback? onAccount;
   final VoidCallback? onCategories;
   final VoidCallback? onBudget;
@@ -49,6 +53,24 @@ class MyPageContent extends StatelessWidget {
             _MySection(
               title: '账本与数据',
               items: [
+                SwitchListTile(
+                  key: const ValueKey('account-breakdown'),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+                  secondary: const Icon(
+                    Icons.account_balance_wallet_outlined,
+                    color: forest,
+                  ),
+                  title: const Text(
+                    '分账统计',
+                    style: TextStyle(fontWeight: FontWeight.w800),
+                  ),
+                  subtitle: const Text(
+                    '在记账、流水和筛选中显示账户',
+                    style: TextStyle(color: muted, fontSize: 12),
+                  ),
+                  value: showAccounts,
+                  onChanged: onAccountBreakdown,
+                ),
                 _MyRow(
                   icon: Icons.track_changes_rounded,
                   title: '生活预算',

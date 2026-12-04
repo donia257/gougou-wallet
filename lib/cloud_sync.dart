@@ -156,6 +156,19 @@ class CloudSyncController extends ChangeNotifier {
     });
   }
 
+  Future<String?> changePassword(String current, String replacement) async {
+    final token = _token;
+    if (token == null) return '登录已过期，请重新登录';
+    if (working) return '云端操作正在进行，请稍后重试';
+    await _run(
+      () => api.changePassword(token, current, replacement),
+      changingPassword: true,
+    );
+    final error = message;
+    if (error == null) schedule();
+    return error;
+  }
+
   Future<void> sync({bool? preferLocal}) async {
     final token = _token;
     final user = username;
@@ -225,6 +238,7 @@ class CloudSyncController extends ChangeNotifier {
   Future<void> _run(
     Future<void> Function() job, {
     bool authenticating = false,
+    bool changingPassword = false,
   }) async {
     working = true;
     message = null;
@@ -243,8 +257,12 @@ class CloudSyncController extends ChangeNotifier {
       }
       message = switch (error.status) {
         401 => authenticating ? '账号或密码不正确' : '登录已过期，请重新登录',
+        403 when changingPassword => '当前密码不正确',
+        404 when changingPassword => '云端暂未开通更改密码',
+        409 when changingPassword => '密码已在别处修改，请确认当前密码后重试',
         409 when authenticating => '这个账号已存在，请直接登录',
         413 => '账本超过云端同步大小限制',
+        422 when changingPassword => '请使用与当前密码不同的 8–16 个字符作为新密码',
         422 => authenticating ? '账号或密码格式有误' : '云端无法接受此账本',
         429 => '请求过于频繁，请稍后再试',
         _ => '云端暂不可用，请稍后再试',

@@ -2,11 +2,13 @@ import 'dart:io';
 
 import 'package:daily_ledger/ledger.dart';
 import 'package:daily_ledger/repository.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as path;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
 
   test(
@@ -142,5 +144,52 @@ void main() {
       await db.execute('DROP TRIGGER fail_trash_write');
     },
     timeout: const Timeout(Duration(minutes: 2)),
+  );
+
+  test(
+    'fingerprint access requires an existing password and cannot set up fingerprints',
+    () async {
+      const channel = MethodChannel('wangwang_wallet/recycle_biometrics');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final operations = <String>[];
+      var matches = false;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        operations.add(call.method);
+        return call.method == 'enable' || matches;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final repository = LedgerRepository(
+        factory: databaseFactoryFfi,
+        databasePath: inMemoryDatabasePath,
+      );
+      addTearDown(repository.close);
+      expect(await repository.unlockRecycleBinWithFingerprint(), isNull);
+      expect(operations, isEmpty);
+      final passwordAccess = (await repository.unlockRecycleBin(
+        'local-pass',
+        create: true,
+      ))!;
+      expect(
+        await repository.changeRecycleBinFingerprint(
+          passwordAccess,
+          enable: true,
+        ),
+        isTrue,
+      );
+      expect(await repository.unlockRecycleBinWithFingerprint(), isNull);
+      matches = true;
+      final fingerprintAccess = (await repository
+          .unlockRecycleBinWithFingerprint())!;
+      await expectLater(
+        repository.changeRecycleBinFingerprint(
+          fingerprintAccess,
+          enable: false,
+        ),
+        throwsStateError,
+      );
+      expect(await repository.readRecycleBin(fingerprintAccess), isEmpty);
+      expect(operations, ['enable', 'unlock', 'unlock']);
+    },
   );
 }

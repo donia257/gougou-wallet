@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:ui' as ui;
 import 'package:daily_ledger/ledger.dart';
 import 'package:daily_ledger/main.dart';
+import 'package:daily_ledger/cloud_password_dialog.dart';
 import 'package:daily_ledger/selection_ui.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:daily_ledger/repository.dart';
@@ -63,8 +64,8 @@ class FakeUpdateService extends UpdateService {
   Future<UpdateRelease> latest() async {
     calls++;
     return UpdateRelease(
-      version: '0.7.2',
-      build: 19,
+      version: '0.8.1',
+      build: 20,
       size: 40000000,
       sha256Hex: 'a' * 64,
       notes: '更新内容',
@@ -97,7 +98,103 @@ class FakeUpdateInstaller extends UpdateInstaller {
   }
 }
 
+void mockAccountPreference({required bool enabled}) {
+  const channel = MethodChannel('wangwang_wallet/preferences');
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  var stored = enabled;
+  messenger.setMockMethodCallHandler(channel, (call) async {
+    if (call.method == 'readAccountBreakdown') return stored;
+    stored = call.arguments as bool;
+    return null;
+  });
+  addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+}
+
 void main() {
+  testWidgets('account visibility follows a persistent local preference', (
+    tester,
+  ) async {
+    mockAccountPreference(enabled: false);
+    final repository = MemoryRepository();
+    Future<void> launch() async {
+      await tester.pumpWidget(
+        DailyApp(home: LedgerHome(repository: repository)),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    final add = find.byKey(const ValueKey('wallet-add'));
+    final account = find.byKey(const ValueKey('entry-field-记入账户'));
+    await launch();
+    await tester.tap(add);
+    await tester.pumpAndSettle();
+    expect(account, findsNothing);
+    expect(find.text('转账'), findsNothing);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('wallet-tab-3')));
+    await tester.pumpAndSettle();
+    final toggle = find.byKey(const ValueKey('account-breakdown'));
+    expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await launch();
+    await tester.tap(add);
+    await tester.pumpAndSettle();
+    expect(account, findsOneWidget);
+    expect(find.text('转账'), findsOneWidget);
+    expect(repository.data.accounts, isNotEmpty);
+  });
+
+  testWidgets(
+    'password dialog validates confirmation and shows server errors',
+    (tester) async {
+      final received = <(String, String)>[];
+      await tester.pumpWidget(
+        DailyApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                child: const Text('打开密码设置'),
+                onPressed: () => showDialog<bool>(
+                  context: context,
+                  builder: (_) => CloudPasswordDialog(
+                    onSubmit: (current, replacement) async {
+                      received.add((current, replacement));
+                      return received.length == 1 ? '当前密码不正确' : null;
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('打开密码设置'));
+      await tester.pumpAndSettle();
+      final fields = find.byType(TextFormField);
+      await tester.enterText(fields.at(0), 'previous-password');
+      await tester.enterText(fields.at(1), 'new-pass');
+      await tester.enterText(fields.at(2), 'mistyped');
+      await tester.tap(find.text('保存新密码'));
+      await tester.pumpAndSettle();
+      expect(find.text('两次输入的密码不一致'), findsOneWidget);
+      expect(received, isEmpty);
+      await tester.enterText(fields.at(2), 'new-pass');
+      await tester.tap(find.text('保存新密码'));
+      await tester.pumpAndSettle();
+      expect(find.text('当前密码不正确'), findsOneWidget);
+      await tester.tap(find.text('保存新密码'));
+      await tester.pumpAndSettle();
+      expect(find.text('更改密码'), findsNothing);
+      expect(received.last, ('previous-password', 'new-pass'));
+    },
+  );
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(() async {
     await (FontLoader(
@@ -399,7 +496,7 @@ void main() {
       await tester.tap(find.widgetWithText(FilledButton, '检查更新'));
       await tester.pumpAndSettle();
       expect(service.calls, 1);
-      expect(find.text('发现新版本 v0.7.2'), findsOneWidget);
+      expect(find.text('发现新版本 v0.8.1'), findsOneWidget);
       await tester.tap(find.text('下载并安装'));
       await tester.pumpAndSettle();
       expect(service.downloads, 1);
@@ -579,6 +676,30 @@ void main() {
       await tester.tap(heat);
       await tester.pumpAndSettle();
       final week = find.byKey(const ValueKey('bill-week-strip'));
+      final months = find.byKey(const ValueKey('bill-month-pages'));
+      expect(week, findsNothing);
+      expect(heat.hitTestable(), findsOneWidget);
+      expect(
+        find.byKey(ValueKey('day-${dayKey(thu)}')).hitTestable(),
+        findsOneWidget,
+      );
+      await tester.drag(months, const Offset(-345, 0));
+      await tester.pumpAndSettle();
+      final nextMonth = DateTime(now.year, now.month + 1, 15);
+      expect(
+        find.byKey(ValueKey('heat-${dayKey(nextMonth)}')).hitTestable(),
+        findsOneWidget,
+      );
+      await tester.drag(months, const Offset(345, 0));
+      await tester.pumpAndSettle();
+      await tester.tap(heat.hitTestable());
+      await tester.pumpAndSettle();
+      await tester.drag(
+        find.byKey(const ValueKey('bill-scroll')),
+        const Offset(0, -360),
+      );
+      await tester.pumpAndSettle();
+      expect(week, findsOneWidget);
       final pages = find.byKey(const ValueKey('bill-week-pages'));
       final position = tester.getTopLeft(week);
       final controller = tester.widget<PageView>(pages).controller!;
@@ -852,6 +973,7 @@ void main() {
   testWidgets(
     'bill filters apply date presets, types and category compatibility',
     (tester) async {
+      mockAccountPreference(enabled: true);
       tester.view.physicalSize = const Size(390, 1000);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
@@ -908,7 +1030,11 @@ void main() {
       expect(find.text('本月'), findsOneWidget);
       expect(
         tester.getTopLeft(cells.first).dy,
-        tester.getTopLeft(cells.at(2)).dy,
+        tester.getTopLeft(dateFilter).dy,
+      );
+      expect(
+        tester.getCenter(cells.first).dy,
+        tester.getCenter(find.byKey(const ValueKey('bill-search-toggle'))).dy,
       );
       await tester.tap(dateFilter);
       await tester.pumpAndSettle();
@@ -1083,6 +1209,7 @@ void main() {
   testWidgets(
     'account sheets keep transfer accounts distinct and save the destination',
     (tester) async {
+      mockAccountPreference(enabled: true);
       tester.view.physicalSize = const Size(390, 1000);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
@@ -1123,6 +1250,7 @@ void main() {
   testWidgets(
     'returning from editor selectors does not restore input focus or reopen keyboard',
     (tester) async {
+      mockAccountPreference(enabled: true);
       tester.view.physicalSize = const Size(390, 1000);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);

@@ -8,6 +8,7 @@ import 'package:path/path.dart' as path;
 import 'package:sqflite/sqflite.dart';
 
 import 'ledger.dart';
+import 'recycle_biometrics.dart';
 
 class RecoverySnapshot {
   const RecoverySnapshot({
@@ -23,8 +24,9 @@ class RecoverySnapshot {
 }
 
 class RecycleBinAccess {
-  const RecycleBinAccess._(this._repository);
+  const RecycleBinAccess._(this._repository, {this.passwordVerified = true});
   final LedgerRepository _repository;
+  final bool passwordVerified;
 }
 
 class DeletedEntry {
@@ -61,6 +63,7 @@ class LedgerRepository {
   DatabaseFactory get _factory => _providedFactory ?? databaseFactory;
   final String? _path;
   Database? _database;
+  final recycleBiometrics = const RecycleBiometrics();
 
   Future<void> _openDatabase() async {
     _database ??= await _factory.openDatabase(
@@ -161,6 +164,27 @@ class LedgerRepository {
       difference |= verifier[i] ^ stored[i];
     }
     return difference == 0 ? RecycleBinAccess._(this) : null;
+  }
+
+  Future<RecycleBinAccess?> unlockRecycleBinWithFingerprint() async {
+    if (!await hasRecycleBinPassword() ||
+        !await recycleBiometrics.authenticate(enroll: false)) {
+      return null;
+    }
+    return RecycleBinAccess._(this, passwordVerified: false);
+  }
+
+  Future<bool> changeRecycleBinFingerprint(
+    RecycleBinAccess access, {
+    required bool enable,
+  }) async {
+    _requireRecycleBinAccess(access);
+    if (!access.passwordVerified) {
+      throw StateError('The recycle bin password must be verified');
+    }
+    if (enable) return recycleBiometrics.authenticate(enroll: true);
+    await recycleBiometrics.disable();
+    return true;
   }
 
   Future<Ledger> moveToRecycleBin(Ledger expected, Set<String> entryIds) async {

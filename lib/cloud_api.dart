@@ -83,6 +83,19 @@ class CloudApi {
     await _request('DELETE', 'sessions/current', token: token);
   }
 
+  Future<void> changePassword(
+    String token,
+    String current,
+    String replacement,
+  ) async {
+    await _request(
+      'PUT',
+      'account/password',
+      token: token,
+      body: {'current_password': current, 'new_password': replacement},
+    );
+  }
+
   Future<CloudVersion> read(String token, {CloudVersion? cached}) async {
     final result = await _request(
       'GET',
