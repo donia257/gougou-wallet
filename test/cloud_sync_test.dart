@@ -11,13 +11,19 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 class MemoryCloud extends CloudApi {
   CloudVersion remote = (revision: 0, ledger: null);
   bool offline = false;
+  bool rejectAuthentication = false;
+  String? authenticatedName;
 
   @override
   Future<String> signIn(
     String username,
     String password, {
     required bool register,
-  }) async => 'session';
+  }) async {
+    if (rejectAuthentication) throw const CloudException(401);
+    authenticatedName = username;
+    return 'session-for-$username';
+  }
 
   @override
   Future<CloudVersion> read(String token, {CloudVersion? cached}) async {
@@ -78,6 +84,67 @@ void main() {
         sameLedger(mergeLedgers(null, Ledger.empty(), remote)!, remote),
         isTrue,
       );
+    },
+  );
+
+  test(
+    'changing the linked account requires consent and resets only sync metadata',
+    () async {
+      final repository = LedgerRepository(
+        factory: databaseFactoryFfi,
+        databasePath: inMemoryDatabasePath,
+      );
+      addTearDown(repository.close);
+      final local = Ledger.empty().copyWith(entries: [entry('local')]);
+      await repository.save(local);
+      await repository.bindSyncAccount('ceshi');
+      await repository.applySync(
+        username: 'ceshi',
+        expected: local,
+        next: local,
+        completedAt: DateTime(2026, 12, 4),
+      );
+      final api = MemoryCloud();
+      final session = MemorySession();
+      final client = CloudSyncController(
+        repository: repository,
+        currentLedger: () => local,
+        canSync: () => false,
+        apply: (_, _, _, _) async => false,
+        api: api,
+        store: session,
+      );
+      addTearDown(client.dispose);
+      await client.start();
+      await client.signIn('another', 'valid-password', register: true);
+      expect(api.authenticatedName, isNull);
+      expect(client.username, 'ceshi');
+
+      api.rejectAuthentication = true;
+      await client.signIn(
+        'another',
+        'valid-password',
+        register: true,
+        switchFrom: 'ceshi',
+      );
+      expect((await repository.readSyncState())!.username, 'ceshi');
+      expect((await repository.readSyncState())!.baseline, isNotNull);
+      expect(client.signedIn, isFalse);
+
+      api.rejectAuthentication = false;
+      await client.signIn(
+        'another',
+        'valid-password',
+        register: true,
+        switchFrom: 'ceshi',
+      );
+      final binding = (await repository.readSyncState())!;
+      expect(binding.username, 'another');
+      expect(binding.baseline, isNull);
+      expect(binding.completedAt, isNull);
+      expect(client.completedAt, isNull);
+      expect(session.token, 'session-for-another');
+      expect((await repository.open()).encode(), local.encode());
     },
   );
 

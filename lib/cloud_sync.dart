@@ -112,17 +112,29 @@ class CloudSyncController extends ChangeNotifier {
     String name,
     String password, {
     required bool register,
+    String? switchFrom,
   }) async {
     if (!ready || working || signedIn) return;
-    if (username != null && name != username) {
-      message = '这台设备的账本已关联账号 $username';
+    final linked = username;
+    final switching = linked != null && name != linked;
+    if (switching && switchFrom != linked) {
+      message = '确认新的同步账号后再继续';
       _notify();
       return;
     }
     await _run(() async {
       final token = await api.signIn(name, password, register: register);
-      await repository.bindSyncAccount(name);
+      // Clear any old stored token before changing which account owns the
+      // sync state, so restarting mid-switch never pairs it with the new name.
+      if (switching) await store.write(null);
+      await repository.bindSyncAccount(name, replaceFrom: switchFrom);
       username = name;
+      if (switching) {
+        _baseline = null;
+        _lastRemote = null;
+        completedAt = null;
+        conflict = null;
+      }
       await store.write(token);
       _token = token;
     }, authenticating: true);

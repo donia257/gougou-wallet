@@ -275,14 +275,24 @@ class LedgerRepository {
     );
   }
 
-  Future<void> bindSyncAccount(String username) async {
+  Future<void> bindSyncAccount(String username, {String? replaceFrom}) async {
     await _openDatabase();
     await _database!.transaction((db) async {
       final rows = await db.query('cloud_sync', columns: ['username']);
       if (rows.isEmpty) {
+        if (replaceFrom != null) {
+          throw StateError('The previous sync account no longer exists');
+        }
         await db.insert('cloud_sync', {'id': 1, 'username': username});
       } else if (rows.single['username'] != username) {
-        throw StateError('This ledger is already linked to another account');
+        if (rows.single['username'] != replaceFrom) {
+          throw StateError('This ledger is already linked to another account');
+        }
+        await db.update('cloud_sync', {
+          'username': username,
+          'baseline': null,
+          'completed_at': null,
+        }, where: 'id = 1');
       }
     });
   }

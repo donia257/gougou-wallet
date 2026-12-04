@@ -46,12 +46,19 @@ class MemoryRepository extends LedgerRepository {
   readSyncState() async => null;
 }
 
+class LinkedMemoryRepository extends MemoryRepository {
+  @override
+  Future<({String username, Ledger? baseline, DateTime? completedAt})?>
+  readSyncState() async =>
+      (username: 'ceshi', baseline: null, completedAt: null);
+}
+
 class FakeUpdateService extends UpdateService {
   int calls = 0;
   @override
   Future<GithubRelease> latest() async {
     calls++;
-    return const GithubRelease(tag: 'v0.6.1', notes: '更新内容');
+    return const GithubRelease(tag: 'v0.6.2', notes: '更新内容');
   }
 }
 
@@ -356,7 +363,7 @@ void main() {
       await tester.tap(find.widgetWithText(FilledButton, '检查更新'));
       await tester.pumpAndSettle();
       expect(service.calls, 1);
-      expect(find.text('发现新版本 v0.6.1'), findsOneWidget);
+      expect(find.text('发现新版本 v0.6.2'), findsOneWidget);
       expect(find.text('到 GitHub 下载新版'), findsOneWidget);
     },
   );
@@ -595,36 +602,61 @@ void main() {
     expect(find.byKey(const ValueKey('bill-week-strip')), findsOneWidget);
   });
 
-  testWidgets('account modes preserve the username and reset the password', (
-    tester,
-  ) async {
-    await tester.pumpWidget(
-      DailyApp(home: LedgerHome(repository: MemoryRepository())),
-    );
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('wallet-tab-3')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('登录 / 注册'));
-    await tester.pumpAndSettle();
-    expect(find.text('登录汪汪钱包'), findsOneWidget);
-    final fields = find.byType(TextFormField);
-    await tester.enterText(fields.first, 'wallet_account');
-    await tester.enterText(fields.last, 'local-test-pass-123');
-    await tester.tap(find.byTooltip('显示密码'));
-    await tester.pumpAndSettle();
-    expect(find.byTooltip('隐藏密码'), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('auth-register')));
-    await tester.pumpAndSettle();
-    expect(find.text('创建账号'), findsOneWidget);
-    expect(find.text('10–128 个字符'), findsOneWidget);
-    expect(
-      tester.widget<TextFormField>(fields.first).controller!.text,
-      'wallet_account',
-    );
-    expect(tester.widget<TextFormField>(fields.last).controller!.text, isEmpty);
-    expect(find.byTooltip('显示密码'), findsOneWidget);
-    expect(tester.takeException(), isNull);
-  });
+  testWidgets(
+    'previously linked account has an editable blank username and registration',
+    (tester) async {
+      const sessionChannel = MethodChannel('wangwang_wallet/cloud_session');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(sessionChannel, (_) async => null);
+      addTearDown(() => messenger.setMockMethodCallHandler(sessionChannel, null));
+      await tester.pumpWidget(
+        DailyApp(home: LedgerHome(repository: LinkedMemoryRepository())),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('wallet-tab-3')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('登录 / 注册'));
+      await tester.pumpAndSettle();
+      expect(find.text('登录汪汪钱包'), findsOneWidget);
+      final fields = find.byType(TextFormField);
+      expect(
+        tester.widget<TextFormField>(fields.first).controller!.text,
+        isEmpty,
+      );
+      final usernameField = find.descendant(
+        of: fields.first,
+        matching: find.byType(EditableText),
+      );
+      expect(tester.widget<EditableText>(usernameField).readOnly, isFalse);
+      await tester.enterText(fields.first, 'wallet_account');
+      await tester.enterText(fields.last, 'local-test-pass-123');
+      await tester.tap(find.byTooltip('显示密码'));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('隐藏密码'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('auth-register')));
+      await tester.pumpAndSettle();
+      expect(find.text('创建账号'), findsOneWidget);
+      expect(find.text('10–128 个字符'), findsOneWidget);
+      expect(
+        tester.widget<TextFormField>(fields.first).controller!.text,
+        'wallet_account',
+      );
+      expect(
+        tester.widget<TextFormField>(fields.last).controller!.text,
+        isEmpty,
+      );
+      expect(find.byTooltip('显示密码'), findsOneWidget);
+      await tester.enterText(fields.last, 'local-test-pass-123');
+      await tester.tap(find.text('注册并登录'));
+      await tester.pumpAndSettle();
+      expect(find.text('使用 wallet_account 同步本机账本？'), findsOneWidget);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(find.text('创建账号'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   for (final size in [const Size(320, 720), const Size(768, 1024)]) {
     testWidgets('all pages fit at $size with larger text', (tester) async {

@@ -24,38 +24,47 @@ class _CloudPageState extends State<CloudPage> {
   CloudSyncController get sync => widget.sync;
 
   @override
-  void initState() {
-    super.initState();
-    _fillBoundName();
-    sync.addListener(_fillBoundName);
-  }
-
-  void _fillBoundName() {
-    final name = sync.username;
-    if (name != null) {
-      if (_name.text != name) _name.text = name;
-      _creating = false;
-    }
-  }
-
-  @override
   void dispose() {
-    sync.removeListener(_fillBoundName);
     _name.dispose();
     _password.dispose();
     super.dispose();
   }
 
   Future<void> _submit() async {
-    if (!(_form.currentState?.validate() ?? false)) return;
+    if (sync.working || !(_form.currentState?.validate() ?? false)) return;
+    final name = _name.text.trim().toLowerCase();
+    final password = _password.text;
+    final creating = _creating;
+    final linked = sync.username;
     FocusScope.of(context).unfocus();
-    setState(() => _submittingMode = _creating);
+    String? switchFrom;
+    if (linked != null && linked != name) {
+      final confirmed = await confirmAction(
+        context,
+        '使用 $name 同步本机账本？',
+        '本机账本将与 $name 同步，已关联账号 $linked 的云端账本会保留。'
+            '如果 $name 已有不同的账本，App 会先请你选择保留哪一份。',
+      );
+      if (!confirmed || !mounted) return;
+      switchFrom = linked;
+    }
+    setState(() => _submittingMode = creating);
     await sync.signIn(
-      _name.text.trim().toLowerCase(),
-      _password.text,
-      register: _creating,
+      name,
+      password,
+      register: creating,
+      switchFrom: switchFrom,
     );
-    if (mounted && sync.signedIn) _password.clear();
+    if (mounted && sync.signedIn) {
+      _name.clear();
+      _password.clear();
+      setState(() {
+        _creating = false;
+        _obscured = true;
+        _submittingMode = null;
+        _form = GlobalKey<FormState>();
+      });
+    }
   }
 
   Future<void> _resolve(bool keepLocal) async {
@@ -114,71 +123,69 @@ class _CloudPageState extends State<CloudPage> {
   List<Widget> _login() {
     final reduced = MediaQuery.disableAnimationsOf(context);
     return [
-      if (sync.username == null) ...[
-        Container(
-          height: 49,
-          padding: const EdgeInsets.all(3),
-          decoration: BoxDecoration(
-            border: Border.all(color: walletLine),
-            color: greenSurface,
-            borderRadius: BorderRadius.circular(9),
-          ),
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              AnimatedAlign(
-                duration: reduced
-                    ? Duration.zero
-                    : const Duration(milliseconds: 175),
-                curve: Curves.easeOutCubic,
-                alignment: _creating
-                    ? Alignment.centerRight
-                    : Alignment.centerLeft,
-                child: FractionallySizedBox(
-                  widthFactor: .5,
-                  heightFactor: 1,
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: forest,
-                      borderRadius: BorderRadius.circular(6),
-                    ),
+      Container(
+        height: 49,
+        padding: const EdgeInsets.all(3),
+        decoration: BoxDecoration(
+          border: Border.all(color: walletLine),
+          color: greenSurface,
+          borderRadius: BorderRadius.circular(9),
+        ),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            AnimatedAlign(
+              duration: reduced
+                  ? Duration.zero
+                  : const Duration(milliseconds: 175),
+              curve: Curves.easeOutCubic,
+              alignment: _creating
+                  ? Alignment.centerRight
+                  : Alignment.centerLeft,
+              child: FractionallySizedBox(
+                widthFactor: .5,
+                heightFactor: 1,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: forest,
+                    borderRadius: BorderRadius.circular(6),
                   ),
                 ),
               ),
-              Row(
-                children: [
-                  for (final mode in [false, true])
-                    Expanded(
-                      child: Semantics(
-                        selected: _creating == mode,
-                        child: TextButton(
-                          key: ValueKey(mode ? 'auth-register' : 'auth-login'),
-                          onPressed: sync.working
-                              ? null
-                              : () => _changeMode(mode),
-                          style: TextButton.styleFrom(
-                            foregroundColor: mode == _creating
-                                ? Colors.white
-                                : forest,
-                            padding: EdgeInsets.zero,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(6),
-                            ),
+            ),
+            Row(
+              children: [
+                for (final mode in [false, true])
+                  Expanded(
+                    child: Semantics(
+                      selected: _creating == mode,
+                      child: TextButton(
+                        key: ValueKey(mode ? 'auth-register' : 'auth-login'),
+                        onPressed: sync.working
+                            ? null
+                            : () => _changeMode(mode),
+                        style: TextButton.styleFrom(
+                          foregroundColor: mode == _creating
+                              ? Colors.white
+                              : forest,
+                          padding: EdgeInsets.zero,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(6),
                           ),
-                          child: Text(
-                            mode ? '注册' : '登录',
-                            style: const TextStyle(fontWeight: FontWeight.w800),
-                          ),
+                        ),
+                        child: Text(
+                          mode ? '注册' : '登录',
+                          style: const TextStyle(fontWeight: FontWeight.w800),
                         ),
                       ),
                     ),
-                ],
-              ),
-            ],
-          ),
+                  ),
+              ],
+            ),
+          ],
         ),
-        const SizedBox(height: 12),
-      ],
+      ),
+      const SizedBox(height: 12),
       AnimatedSwitcher(
         duration: reduced ? Duration.zero : const Duration(milliseconds: 175),
         transitionBuilder: (child, animation) => FadeTransition(
@@ -351,7 +358,6 @@ class _CloudPageState extends State<CloudPage> {
         children: [
           TextFormField(
             controller: _name,
-            readOnly: sync.username != null,
             enabled: !sync.working,
             decoration: InputDecoration(
               labelText: _creating ? '设置用户名' : '用户名',
