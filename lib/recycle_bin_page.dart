@@ -215,64 +215,65 @@ class _RecycleBinPageState extends State<RecycleBinPage>
           ),
   );
 
-  Widget recycledList() => ListView.builder(
-    padding: const EdgeInsets.all(16),
-    itemCount: entries.length + 1,
-    itemBuilder: (context, index) {
-      if (index == 0) {
-        final status = biometrics;
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (access?.passwordVerified == true && status?.supported == true)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.fingerprint, color: forest),
-                title: Text(status!.enabled ? '关闭指纹解锁' : '设置指纹解锁'),
-                subtitle: Text(
-                  status.enabled
-                      ? '下次可以用指纹打开回收站'
-                      : status.available
-                      ? '使用手机已录入的指纹'
-                      : '先在手机设置中录入指纹',
-                ),
-                trailing: const Icon(Icons.chevron_right_rounded, color: muted),
-                onTap: busy
-                    ? null
-                    : status.enabled || status.available
-                    ? () => changeFingerprint(!status.enabled)
-                    : openFingerprintSettings,
-              ),
-            if (entries.isEmpty)
-              emptyState('回收站为空', '从账单删除的记录会保存在这里。')
-            else
-              const Padding(
-                padding: EdgeInsets.only(bottom: 8),
-                child: Text('仅保存在本机', style: TextStyle(color: muted)),
-              ),
-          ],
+  Widget recycledList() {
+    final status = biometrics;
+    final showSettings =
+        access?.passwordVerified == true && status?.supported == true;
+    final headerIndex = showSettings ? 1 : 0;
+    return ListView.builder(
+      padding: const EdgeInsets.all(16),
+      itemCount: entries.length + headerIndex + 1,
+      itemBuilder: (context, index) {
+        if (showSettings && index == 0) {
+          return ListTile(
+            key: const ValueKey('recycle-fingerprint-settings'),
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.fingerprint, color: forest),
+            title: Text(status!.enabled ? '关闭指纹解锁' : '设置指纹解锁'),
+            subtitle: Text(
+              status.enabled
+                  ? '下次可以用指纹打开回收站'
+                  : status.available
+                  ? '使用手机已录入的指纹'
+                  : '先在手机设置中录入指纹',
+            ),
+            trailing: const Icon(Icons.chevron_right_rounded, color: muted),
+            onTap: busy
+                ? null
+                : status.enabled || status.available
+                ? () => changeFingerprint(!status.enabled)
+                : openFingerprintSettings,
+          );
+        }
+        if (index == headerIndex) {
+          return entries.isEmpty
+              ? emptyState('回收站为空', '从账单删除的记录会保存在这里。')
+              : const Padding(
+                  padding: EdgeInsets.only(bottom: 8),
+                  child: Text('仅保存在本机', style: TextStyle(color: muted)),
+                );
+        }
+        final record = entries[index - headerIndex - 1];
+        return ListTile(
+          key: ValueKey('recycled-${record.id}'),
+          leading: const Icon(Icons.receipt_long_outlined, color: forest),
+          title: Text(
+            record.entry.note.isEmpty ? record.category : record.entry.note,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          subtitle: Text(
+            '¥ ${money(record.entry.cents)}${widget.showAccounts ? ' · ${record.account}' : ''}\n'
+            '记账 ${dayKey(record.entry.date)} · 删除 ${dayKey(record.removedAt)}',
+          ),
+          trailing: TextButton(
+            onPressed: busy ? null : () => restore(record),
+            child: const Text('恢复'),
+          ),
         );
-      }
-      final record = entries[index - 1];
-      return ListTile(
-        key: ValueKey('recycled-${record.id}'),
-        leading: const Icon(Icons.receipt_long_outlined, color: forest),
-        title: Text(
-          record.entry.note.isEmpty ? record.category : record.entry.note,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
-        subtitle: Text(
-          '¥ ${money(record.entry.cents)}${widget.showAccounts ? ' · ${record.account}' : ''}\n'
-          '记账 ${dayKey(record.entry.date)} · 删除 ${dayKey(record.removedAt)}',
-        ),
-        trailing: TextButton(
-          onPressed: busy ? null : () => restore(record),
-          child: const Text('恢复'),
-        ),
-      );
-    },
-  );
+      },
+    );
+  }
 
   Widget passwordForm({required bool create}) => ListView(
     padding: const EdgeInsets.all(24),
