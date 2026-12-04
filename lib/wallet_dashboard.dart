@@ -471,76 +471,47 @@ class _SpendingTreemap extends StatelessWidget {
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
       final bounds = Offset.zero & Size(constraints.maxWidth, _height);
-      final scale = MediaQuery.textScalerOf(context).scale(12) / 12;
-      final minWidth = 50 * scale;
-      final minHeight = 34 * scale;
-      final capacity = (bounds.width * bounds.height / (minWidth * minHeight))
-          .floor()
-          .clamp(1, categories.length);
-      final weights = categories
-          .take(capacity)
-          .map((entry) => entry.value)
-          .toList();
-      var tiles = _partition(weights, bounds);
-      while (tiles.length > 1 &&
-          tiles.any(
-            (tile) => tile.width < minWidth || tile.height < minHeight,
-          )) {
-        weights.removeLast();
-        tiles = _partition(weights, bounds);
-      }
-      final omitted = categories
-          .skip(tiles.length)
-          .fold<int>(0, (sum, entry) => sum + entry.value);
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          ClipRRect(
-            borderRadius: BorderRadius.circular(10),
-            child: SizedBox(
-              key: const ValueKey('spending-treemap'),
-              height: _height,
-              child: Stack(
-                children: [
-                  for (var i = 0; i < tiles.length; i++)
-                    Positioned.fromRect(
-                      key: ValueKey('spending-tile-${categories[i].key}'),
-                      rect: tiles[i],
-                      child: _ChartTile(
-                        label: labelFor(categories[i].key),
-                        percent: percent(categories[i].value),
-                        cents: categories[i].value,
-                        color: tones[i % tones.length],
-                        lead: i == 0,
-                        onTap: () => onCategory(categories[i].key),
-                      ),
-                    ),
-                ],
+      final total = categories.fold<int>(0, (sum, entry) => sum + entry.value);
+      final tiles = <Rect>[];
+      _partition(0, categories.length, total, bounds, tiles);
+      return SizedBox(
+        key: const ValueKey('spending-treemap'),
+        width: bounds.width,
+        height: bounds.height,
+        child: Stack(
+          children: [
+            for (var i = 0; i < categories.length; i++)
+              Positioned.fromRect(
+                key: ValueKey('spending-tile-${categories[i].key}'),
+                rect: tiles[i],
+                child: _ChartTile(
+                  label: labelFor(categories[i].key),
+                  percent: percent(categories[i].value),
+                  cents: categories[i].value,
+                  color: tones[i % tones.length],
+                  lead: i == 0,
+                  onTap: () => onCategory(categories[i].key),
+                ),
               ),
-            ),
-          ),
-          if (omitted > 0)
-            Padding(
-              padding: const EdgeInsets.only(top: 6),
-              child: Text(
-                '另有 ${categories.length - tiles.length} 类 · ${yuan(omitted)}（${percent(omitted)}），见下方明细',
-                style: const TextStyle(color: muted, fontSize: 11),
-              ),
-            ),
-        ],
+          ],
+        ),
       );
     },
   );
 
-  // Split along the longer edge, keeping the two sides as close in weight as possible.
-  static List<Rect> _partition(List<int> weights, Rect area) {
-    if (weights.length == 1) return [area];
-    final total = weights.fold<int>(0, (sum, weight) => sum + weight);
-    var firstWeight = weights.first;
-    var split = 1;
-    while (split < weights.length - 1) {
-      final nextWeight = firstWeight + weights[split];
-      if ((2 * nextWeight - total).abs() >= (2 * firstWeight - total).abs()) {
+  // Each cut gives both groups exactly their share of the parent area.
+  void _partition(int start, int end, int total, Rect area, List<Rect> tiles) {
+    if (end - start == 1) {
+      tiles.add(area);
+      return;
+    }
+    var firstWeight = categories[start].value;
+    var split = start + 1;
+    while (split < end - 1) {
+      final nextWeight = firstWeight + categories[split].value;
+      final nextDifference = (nextWeight - (total - nextWeight)).abs();
+      final currentDifference = (firstWeight - (total - firstWeight)).abs();
+      if (nextDifference >= currentDifference) {
         break;
       }
       firstWeight = nextWeight;
@@ -558,10 +529,8 @@ class _SpendingTreemap extends StatelessWidget {
       first = Rect.fromLTRB(area.left, area.top, area.right, edge);
       second = Rect.fromLTRB(area.left, edge, area.right, area.bottom);
     }
-    return [
-      ..._partition(weights.sublist(0, split), first),
-      ..._partition(weights.sublist(split), second),
-    ];
+    _partition(start, split, firstWeight, first, tiles);
+    _partition(split, end, total - firstWeight, second, tiles);
   }
 }
 

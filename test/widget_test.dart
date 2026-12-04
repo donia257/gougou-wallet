@@ -64,8 +64,8 @@ class FakeUpdateService extends UpdateService {
   Future<UpdateRelease> latest() async {
     calls++;
     return UpdateRelease(
-      version: '0.8.2',
-      build: 21,
+      version: '0.8.3',
+      build: 22,
       size: 40000000,
       sha256Hex: 'a' * 64,
       notes: '更新内容',
@@ -496,7 +496,7 @@ void main() {
       await tester.tap(find.widgetWithText(FilledButton, '检查更新'));
       await tester.pumpAndSettle();
       expect(service.calls, 1);
-      expect(find.text('发现新版本 v0.8.2'), findsOneWidget);
+      expect(find.text('发现新版本 v0.8.3'), findsOneWidget);
       await tester.tap(find.text('下载并安装'));
       await tester.pumpAndSettle();
       expect(service.downloads, 1);
@@ -739,7 +739,7 @@ void main() {
   );
 
   testWidgets(
-    'spending treemap fills the chart for the reported three amounts',
+    'spending treemap fills the chart and sizes every category by its share',
     (tester) async {
       tester.view.physicalSize = const Size(392, 850);
       tester.view.devicePixelRatio = 1;
@@ -780,24 +780,33 @@ void main() {
       final other = tester.getRect(
         find.byKey(const ValueKey('spending-tile-expense-8')),
       );
+      final tiny = tester.getRect(
+        find.byKey(const ValueKey('spending-tile-expense-2')),
+      );
+      final chartArea = chart.width * chart.height;
+      for (final (tile, cents) in [(main, 4850), (other, 1500), (tiny, 100)]) {
+        expect(
+          tile.width * tile.height / chartArea,
+          closeTo(cents / 6450, 1e-9),
+        );
+      }
       expect(main.topLeft, chart.topLeft);
-      expect(other.bottomRight, chart.bottomRight);
+      expect(tiny.bottomRight, chart.bottomRight);
       expect(main.bottom, chart.bottom);
       expect(other.top, chart.top);
       expect(main.right, closeTo(other.left, .001));
-      expect(find.text('另有 1 类 · ¥1.00（1.6%），见下方明细'), findsOneWidget);
-      expect(
-        find.byKey(const ValueKey('spending-tile-expense-2')),
-        findsNothing,
-      );
+      expect(other.bottom, closeTo(tiny.top, .001));
+      expect(other.right, tiny.right);
+      expect(find.textContaining('见下方明细'), findsNothing);
+      expect(find.byTooltip('交通 ¥1.00，占比 1.6%，查看账单'), findsOneWidget);
       expect(
         find.byKey(const ValueKey('stat-category-expense-2')),
         findsOneWidget,
       );
-      await tester.tapAt(other.bottomRight - const Offset(15, 13));
+      await tester.tapAt(tiny.center);
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('entry-other')), findsOneWidget);
-      expect(find.byKey(const ValueKey('entry-tiny')), findsNothing);
+      expect(find.byKey(const ValueKey('entry-tiny')), findsOneWidget);
+      expect(find.byKey(const ValueKey('entry-other')), findsNothing);
       expect(tester.takeException(), isNull);
     },
   );
