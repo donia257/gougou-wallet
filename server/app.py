@@ -65,7 +65,11 @@ async def invalid_request(_request, _error):
 class Credentials(BaseModel):
     model_config = ConfigDict(extra="forbid")
     username: str = Field(pattern=r"^[a-z0-9][a-z0-9._-]{2,31}$")
-    password: str = Field(min_length=10, max_length=128)
+    password: str = Field(min_length=8, max_length=128)
+
+
+class RegistrationCredentials(Credentials):
+    password: str = Field(min_length=8, max_length=16)
 
 
 class Snapshot(BaseModel):
@@ -170,7 +174,7 @@ def health():
 
 
 @app.post("/v1/accounts", status_code=201)
-def register(data: Credentials, request: Request, response: Response) -> Session:
+def register(data: RegistrationCredentials, request: Request, response: Response) -> Session:
     guard_auth(request, data.username)
     salt = secrets.token_bytes(16)
     password = limited_password(data.password, salt)

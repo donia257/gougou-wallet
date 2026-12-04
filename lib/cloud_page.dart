@@ -380,7 +380,7 @@ class _CloudPageState extends State<CloudPage> {
             enabled: !sync.working,
             decoration: InputDecoration(
               labelText: _creating ? '设置密码' : '密码',
-              helperText: _creating ? '10–128 个字符' : null,
+              helperText: _creating ? '8–16 个字符' : null,
               suffixIcon: IconButton(
                 tooltip: _obscured ? '显示密码' : '隐藏密码',
                 icon: Icon(
@@ -403,7 +403,10 @@ class _CloudPageState extends State<CloudPage> {
             enableSuggestions: false,
             validator: (value) {
               final length = value?.runes.length ?? 0;
-              return length >= 10 && length <= 128 ? null : '请输入 10–128 个字符的密码';
+              final maxLength = _creating ? 16 : 128;
+              return length >= 8 && length <= maxLength
+                  ? null
+                  : '请输入 8–$maxLength 个字符的密码';
             },
           ),
           const SizedBox(height: 20),

@@ -63,8 +63,8 @@ class FakeUpdateService extends UpdateService {
   Future<UpdateRelease> latest() async {
     calls++;
     return UpdateRelease(
-      version: '0.7.1',
-      build: 18,
+      version: '0.7.2',
+      build: 19,
       size: 40000000,
       sha256Hex: 'a' * 64,
       notes: '更新内容',
@@ -399,7 +399,7 @@ void main() {
       await tester.tap(find.widgetWithText(FilledButton, '检查更新'));
       await tester.pumpAndSettle();
       expect(service.calls, 1);
-      expect(find.text('发现新版本 v0.7.1'), findsOneWidget);
+      expect(find.text('发现新版本 v0.7.2'), findsOneWidget);
       await tester.tap(find.text('下载并安装'));
       await tester.pumpAndSettle();
       expect(service.downloads, 1);
@@ -685,7 +685,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('auth-register')));
       await tester.pumpAndSettle();
       expect(find.text('创建账号'), findsOneWidget);
-      expect(find.text('10–128 个字符'), findsOneWidget);
+      expect(find.text('8–16 个字符'), findsOneWidget);
       expect(
         tester.widget<TextFormField>(fields.first).controller!.text,
         'wallet_account',
@@ -695,12 +695,24 @@ void main() {
         isEmpty,
       );
       expect(find.byTooltip('显示密码'), findsOneWidget);
-      await tester.enterText(fields.last, 'local-test-pass-123');
-      await tester.tap(find.text('注册并登录'));
-      await tester.pumpAndSettle();
-      expect(find.text('使用 wallet_account 同步本机账本？'), findsOneWidget);
-      await tester.tap(find.text('取消'));
-      await tester.pumpAndSettle();
+      final registerButton = find.text('注册并登录');
+      for (final length in [7, 17]) {
+        await tester.enterText(fields.last, 'a' * length);
+        await tester.ensureVisible(registerButton);
+        await tester.tap(registerButton);
+        await tester.pumpAndSettle();
+        expect(find.text('请输入 8–16 个字符的密码'), findsOneWidget);
+        expect(find.text('使用 wallet_account 同步本机账本？'), findsNothing);
+      }
+      for (final length in [8, 16]) {
+        await tester.enterText(fields.last, 'a' * length);
+        await tester.ensureVisible(registerButton);
+        await tester.tap(registerButton);
+        await tester.pumpAndSettle();
+        expect(find.text('使用 wallet_account 同步本机账本？'), findsOneWidget);
+        await tester.tap(find.text('取消'));
+        await tester.pumpAndSettle();
+      }
       expect(find.text('创建账号'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
