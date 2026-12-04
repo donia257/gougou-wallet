@@ -13,6 +13,7 @@ from fastapi import FastAPI, Header, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
+from android_updates import router as android_updates
 
 MAX_BODY = 16 * 1024 * 1024
 SESSION_AGE = 90 * 86400
@@ -53,6 +54,7 @@ async def lifespan(_app):
 
 
 app = FastAPI(title="Wangwang Wallet Sync API", version="1.0", lifespan=lifespan)
+app.include_router(android_updates)
 
 
 @app.exception_handler(RequestValidationError)
@@ -143,7 +145,7 @@ async def request_limits(request, call_next):
             data.extend(chunk)
         request._body = bytes(data)
     response = await call_next(request)
-    response.headers["Cache-Control"] = "no-store"
+    response.headers.setdefault("Cache-Control", "no-store")
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     return response

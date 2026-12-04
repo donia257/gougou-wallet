@@ -54,11 +54,46 @@ class LinkedMemoryRepository extends MemoryRepository {
 }
 
 class FakeUpdateService extends UpdateService {
+  FakeUpdateService(UpdateInstaller installer) : super(installer: installer);
+
   int calls = 0;
+  int downloads = 0;
+
   @override
-  Future<GithubRelease> latest() async {
+  Future<UpdateRelease> latest() async {
     calls++;
-    return const GithubRelease(tag: 'v0.6.2', notes: '更新内容');
+    return UpdateRelease(
+      version: '0.7.1',
+      build: 18,
+      size: 40000000,
+      sha256Hex: 'a' * 64,
+      notes: '更新内容',
+    );
+  }
+
+  @override
+  Future<File> download(
+    UpdateRelease release, {
+    void Function(int)? onProgress,
+  }) async {
+    downloads++;
+    onProgress?.call(release.size);
+    return File('fake.apk');
+  }
+}
+
+class FakeUpdateInstaller extends UpdateInstaller {
+  int settingsOpened = 0;
+
+  @override
+  Future<UpdateInstallResult> install(File file, UpdateRelease release) async =>
+      settingsOpened == 0
+      ? UpdateInstallResult.permissionRequired
+      : UpdateInstallResult.opened;
+
+  @override
+  Future<void> openSettings() async {
+    settingsOpened++;
   }
 }
 
@@ -356,15 +391,26 @@ void main() {
   testWidgets(
     'manual update checking waits for the user and shows a newer stable release',
     (tester) async {
-      final service = FakeUpdateService();
+      final installer = FakeUpdateInstaller();
+      final service = FakeUpdateService(installer);
       await tester.pumpWidget(DailyApp(home: UpdatePage(service: service)));
       await tester.pumpAndSettle();
       expect(service.calls, 0);
       await tester.tap(find.widgetWithText(FilledButton, '检查更新'));
       await tester.pumpAndSettle();
       expect(service.calls, 1);
-      expect(find.text('发现新版本 v0.6.2'), findsOneWidget);
-      expect(find.text('到 GitHub 下载新版'), findsOneWidget);
+      expect(find.text('发现新版本 v0.7.1'), findsOneWidget);
+      await tester.tap(find.text('下载并安装'));
+      await tester.pumpAndSettle();
+      expect(service.downloads, 1);
+      expect(find.text('前往系统设置'), findsOneWidget);
+      await tester.tap(find.text('前往系统设置'));
+      await tester.pumpAndSettle();
+      expect(installer.settingsOpened, 1);
+      await tester.tap(find.text('安装更新'));
+      await tester.pumpAndSettle();
+      expect(service.downloads, 1);
+      expect(find.text('请在 Android 安装界面确认更新。'), findsOneWidget);
     },
   );
 
@@ -609,7 +655,9 @@ void main() {
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
       messenger.setMockMethodCallHandler(sessionChannel, (_) async => null);
-      addTearDown(() => messenger.setMockMethodCallHandler(sessionChannel, null));
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(sessionChannel, null),
+      );
       await tester.pumpWidget(
         DailyApp(home: LedgerHome(repository: LinkedMemoryRepository())),
       );

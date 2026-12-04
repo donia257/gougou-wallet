@@ -1,132 +1,147 @@
 import 'dart:convert';
 import 'dart:io';
+
+import 'package:crypto/crypto.dart';
 import 'package:daily_ledger/update_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+final apkBytes = utf8.encode('example signed APK bytes');
+final manifest = <String, dynamic>{
+  'version': '0.7.1',
+  'build': 18,
+  'abi': 'arm64-v8a',
+  'size': apkBytes.length,
+  'sha256': sha256.convert(apkBytes).toString(),
+  'notes': '版本说明',
+};
+
 void main() {
-  test(
-    'semantic version comparison handles patch, minor and major changes',
-    () {
-      expect(isNewerVersion('v0.2.1', '0.2.0'), isTrue);
-      expect(isNewerVersion('v0.10.0', '0.2.9'), isTrue);
-      expect(isNewerVersion('v1.0.0', '0.9.9'), isTrue);
-      expect(isNewerVersion('v0.2.0', '0.2.0'), isFalse);
-      expect(isNewerVersion('v0.1.9', '0.2.0'), isFalse);
-      expect(() => isNewerVersion('latest', '0.2.0'), throwsFormatException);
-    },
-  );
-  test(
-    'only stable releases and the project download destination are accepted',
-    () {
-      final release = GithubRelease.fromJson({
-        'tag_name': 'v0.3.0',
-        'body': 'Changes',
-        'html_url': 'https://invalid.example',
-      });
-      expect(
-        release.url.toString(),
-        'https://github.com/donia257/gougou-wallet/releases/tag/v0.3.0',
-      );
-      expect(
-        () =>
-            GithubRelease.fromJson({'tag_name': 'v0.3.0', 'prerelease': true}),
-        throwsFormatException,
-      );
-      expect(
-        () => GithubRelease.fromJson({'tag_name': 'v0.3.0', 'draft': true}),
-        throwsFormatException,
-      );
-      expect(
-        GithubRelease.fromRedirect(
-          '$githubRepositoryUrl/releases/tag/v0.3.0',
-        ).tag,
-        'v0.3.0',
-      );
-      expect(
-        () => GithubRelease.fromRedirect(
-          'https://invalid.example/releases/tag/v0.3.0',
-        ),
-        throwsFormatException,
-      );
-      expect(
-        () => GithubRelease.fromRedirect(
-          'https://github.com/other/repo/releases/tag/v0.3.0',
-        ),
-        throwsFormatException,
-      );
-    },
-  );
+  test('update ordering follows the Android build number', () {
+    final release = UpdateRelease.fromJson(manifest);
+    expect(release.isNewerThan(17), isTrue);
+    expect(release.isNewerThan(18), isFalse);
+    expect(release.isNewerThan(19), isFalse);
+    expect(release.filename, 'gougou-wallet-v0.7.1-android-arm64.apk');
+  });
 
-  test(
-    'API limits and stale API responses fall back to the public release redirect',
-    () async {
-      for (final status in [403, 429, 404]) {
-        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-        final requests = <String>[];
-        server.listen((request) async {
-          requests.add(request.uri.path);
-          if (request.uri.path.startsWith('/api.github.com/')) {
-            request.response.statusCode = status;
-            request.response.write('rate limited');
-          } else {
-            request.response.statusCode = 302;
-            request.response.headers.set(
-              HttpHeaders.locationHeader,
-              '$githubRepositoryUrl/releases/tag/v0.3.0',
-            );
-          }
-          await request.response.close();
-        });
-        try {
-          final release = await UpdateService(
-            clientFactory: () => RoutedClient(server.port),
-          ).latest();
-          expect(release.tag, 'v0.3.0');
-          expect(requests.length, 2);
-          expect(
-            requests.last,
-            '/github.com/donia257/gougou-wallet/releases/latest',
-          );
-        } finally {
-          await server.close(force: true);
-        }
-      }
-    },
-  );
-
-  test('a successful API response uses its release notes directly', () async {
-    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    var requests = 0;
-    server.listen((request) async {
-      requests++;
-      request.response.headers.contentType = ContentType.json;
-      request.response.write(
-        jsonEncode({'tag_name': 'v0.3.0', 'body': 'release notes'}),
+  test('rejects invalid ARM64 release information', () {
+    for (final invalid in <String, dynamic>{
+      'version': '../latest',
+      'build': 0,
+      'abi': 'x86_64',
+      'size': 256 * 1024 * 1024 + 1,
+      'sha256': 'invalid',
+      'notes': 123,
+    }.entries) {
+      expect(
+        () => UpdateRelease.fromJson({...manifest, invalid.key: invalid.value}),
+        throwsFormatException,
+        reason: invalid.key,
       );
-      await request.response.close();
-    });
-    try {
-      final release = await UpdateService(
-        clientFactory: () => RoutedClient(server.port),
-      ).latest();
-      expect(release.notes, 'release notes');
-      expect(requests, 1);
-    } finally {
-      await server.close(force: true);
     }
   });
+
+  late HttpServer server;
+  late Directory cache;
+  late UpdateService service;
+
+  setUp(() async {
+    server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    cache = await Directory.systemTemp.createTemp('wallet-update-test-');
+    service = UpdateService(
+      clientFactory: () async => RoutedClient(server.port),
+      installer: TestInstaller(cache),
+    );
+  });
+
+  tearDown(() async {
+    await server.close(force: true);
+    await cache.delete(recursive: true);
+  });
+
+  test(
+    'checks the configured server and downloads a verified package',
+    () async {
+      final requests = <String>[];
+      server.listen((request) async {
+        requests.add(request.uri.path);
+        if (request.uri.path.endsWith('/latest')) {
+          request.response.write(jsonEncode(manifest));
+        } else {
+          request.response.contentLength = apkBytes.length;
+          request.response.add(apkBytes);
+        }
+        await request.response.close();
+      });
+      final release = await service.latest();
+      expect(release.notes, '版本说明');
+      final progress = <int>[];
+      final result = await service.download(release, onProgress: progress.add);
+      expect(await result.readAsBytes(), apkBytes);
+      expect(result.uri.pathSegments.last, 'update.apk');
+      expect(progress.last, apkBytes.length);
+      expect(requests, [
+        '/60.205.223.162/v1/updates/android/latest',
+        '/60.205.223.162/v1/updates/android/${release.filename}',
+      ]);
+    },
+  );
+
+  test(
+    'a redirect never fetches a version or an APK from a new route',
+    () async {
+      final requests = <String>[];
+      server.listen((request) async {
+        requests.add(request.uri.path);
+        request.response.statusCode = HttpStatus.found;
+        request.response.headers.set(HttpHeaders.locationHeader, '/unexpected');
+        await request.response.close();
+      });
+      await expectLater(service.latest(), throwsA(isA<HttpException>()));
+      await expectLater(
+        service.download(UpdateRelease.fromJson(manifest)),
+        throwsA(isA<HttpException>()),
+      );
+      expect(requests.length, 2);
+      expect(await cache.list().isEmpty, isTrue);
+    },
+  );
+
+  test('rejects and removes corrupted or incomplete downloads', () async {
+    var payload = List<int>.filled(apkBytes.length, 0);
+    server.listen((request) async {
+      request.response.headers.chunkedTransferEncoding = true;
+      request.response.add(payload);
+      await request.response.close();
+    });
+    final release = UpdateRelease.fromJson(manifest);
+    await expectLater(service.download(release), throwsFormatException);
+    payload = apkBytes.sublist(1);
+    await expectLater(service.download(release), throwsFormatException);
+    expect(await cache.list().isEmpty, isTrue);
+  });
+}
+
+class TestInstaller extends UpdateInstaller {
+  const TestInstaller(this.cache);
+  final Directory cache;
+
+  @override
+  Future<Directory> stagingDirectory() async => cache;
 }
 
 class RoutedClient implements HttpClient {
   RoutedClient(this.port);
   final int port;
   final HttpClient delegate = HttpClient();
+
   @override
-  Future<HttpClientRequest> getUrl(Uri url) => delegate.getUrl(
-    Uri.parse('http://127.0.0.1:$port/${url.host}${url.path}'),
-  );
+  Future<HttpClientRequest> getUrl(Uri url) =>
+      delegate.getUrl(Uri.http('127.0.0.1:$port', '/${url.host}${url.path}'));
+
   @override
   void close({bool force = false}) => delegate.close(force: force);
+
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

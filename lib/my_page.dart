@@ -90,7 +90,7 @@ class MyPageContent extends StatelessWidget {
                 _MyRow(
                   icon: Icons.system_update_alt_rounded,
                   title: '检查更新',
-                  subtitle: 'GitHub 正式版本',
+                  subtitle: '从服务器获取正式版本',
                   onTap: onUpdate,
                 ),
                 _MyRow(

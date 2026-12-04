@@ -5,9 +5,9 @@ import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
 
+import 'cloud_http.dart';
 import 'ledger.dart';
 
-const cloudEndpoint = 'https://60.205.223.162';
 const _maxResponseBytes = 17 * 1024 * 1024;
 
 typedef CloudVersion = ({int revision, Ledger? ledger});
@@ -25,13 +25,7 @@ class CloudApi {
     int? knownRevision,
     Map<String, dynamic>? body,
   }) async {
-    final asset = await rootBundle.load('assets/brand/sync-ca.pem');
-    final trust = SecurityContext(withTrustedRoots: false)
-      ..setTrustedCertificatesBytes(
-        asset.buffer.asUint8List(asset.offsetInBytes, asset.lengthInBytes),
-      );
-    final client = HttpClient(context: trust)
-      ..connectionTimeout = const Duration(seconds: 10);
+    final client = await createCloudHttpClient();
     Future<Map<String, dynamic>> send() async {
       final request = await client.openUrl(
         method,

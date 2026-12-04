@@ -2,120 +2,215 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-const githubRepository = 'donia257/gougou-wallet';
-const githubRepositoryUrl = 'https://github.com/$githubRepository';
+import 'package:crypto/crypto.dart';
+import 'package:flutter/services.dart';
+import 'package:path/path.dart' as path;
 
-List<int> versionParts(String version) {
-  final match = RegExp(r'^v?(\d+)\.(\d+)\.(\d+)$').firstMatch(version);
-  if (match == null) throw const FormatException('GitHub 版本信息格式有误');
-  return [for (var i = 1; i <= 3; i++) int.parse(match.group(i)!)];
-}
+import 'cloud_http.dart';
 
-bool isNewerVersion(String candidate, String installed) {
-  final remote = versionParts(candidate);
-  final local = versionParts(installed);
-  for (var i = 0; i < 3; i++) {
-    if (remote[i] != local[i]) return remote[i] > local[i];
-  }
-  return false;
-}
+const _base = '$cloudEndpoint/v1/updates/android';
+const _maxPackageBytes = 256 * 1024 * 1024;
+const _maxManifestBytes = 64 * 1024;
+const _manifestTimeout = Duration(seconds: 18);
+const _streamTimeout = Duration(seconds: 35);
+final _versionPattern = RegExp(
+  r'^(0|[1-9][0-9]{0,5})(\.(0|[1-9][0-9]{0,5})){2}$',
+);
+final _shaPattern = RegExp(r'^[0-9a-f]{64}$');
 
-class GithubRelease {
-  const GithubRelease({required this.tag, required this.notes});
-  final String tag;
-  final String notes;
-  Uri get url => Uri.parse(
-    '$githubRepositoryUrl/releases/tag/${Uri.encodeComponent(tag)}',
-  );
-  factory GithubRelease.fromRedirect(String? location) {
-    if (location == null) throw const FormatException('暂未找到正式版本');
-    final target = Uri.parse(githubRepositoryUrl).resolve(location);
-    final segments = target.pathSegments;
-    if (target.scheme != 'https' ||
-        target.host != 'github.com' ||
-        target.userInfo.isNotEmpty ||
-        target.port != 443 ||
-        segments.length != 5 ||
-        segments.take(4).join('/') != '$githubRepository/releases/tag') {
-      throw const FormatException('GitHub 更新地址有误');
+class UpdateRelease {
+  const UpdateRelease({
+    required this.version,
+    required this.build,
+    required this.size,
+    required this.sha256Hex,
+    required this.notes,
+  });
+
+  final String version, sha256Hex, notes;
+  final int build, size;
+  String get tag => 'v$version';
+  String get filename => 'gougou-wallet-v$version-android-arm64.apk';
+  bool isNewerThan(int installedBuild) => build > installedBuild;
+
+  factory UpdateRelease.fromJson(Object? value) {
+    if (value is! Map<String, dynamic>) {
+      throw const FormatException('服务器版本信息有误');
     }
-    versionParts(segments.last);
-    return GithubRelease(tag: segments.last, notes: '');
-  }
-  factory GithubRelease.fromJson(Map<String, dynamic> data) {
-    if (data['draft'] == true || data['prerelease'] == true) {
-      throw const FormatException('暂未找到正式版本');
+    final version = value['version'];
+    final build = value['build'];
+    final size = value['size'];
+    final digest = value['sha256'];
+    final notes = value['notes'];
+    if (version is! String ||
+        _versionPattern.firstMatch(version)?.end != version.length ||
+        build is! int ||
+        build < 1 ||
+        build > 2100000000 ||
+        size is! int ||
+        size < 1 ||
+        size > _maxPackageBytes ||
+        digest is! String ||
+        digest.length != 64 ||
+        !_shaPattern.hasMatch(digest) ||
+        value['abi'] != 'arm64-v8a' ||
+        notes is! String ||
+        notes.length > 12000) {
+      throw const FormatException('服务器版本信息有误');
     }
-    final tag = data['tag_name'] as String;
-    versionParts(tag);
-    return GithubRelease(
-      tag: tag,
-      notes: (data['body'] as String? ?? '').trim(),
+    return UpdateRelease(
+      version: version,
+      build: build,
+      size: size,
+      sha256Hex: digest,
+      notes: notes,
     );
   }
 }
 
+enum UpdateInstallResult { opened, permissionRequired }
+
+class UpdateInstaller {
+  const UpdateInstaller();
+  static const channel = MethodChannel('wangwang_wallet/android_update');
+
+  Future<Directory> stagingDirectory() async {
+    final folder = await channel.invokeMethod<String>('stagingDirectory');
+    if (folder == null || folder.isEmpty) {
+      throw const FileSystemException('更新缓存不可用');
+    }
+    return Directory(folder);
+  }
+
+  Future<UpdateInstallResult> install(File file, UpdateRelease release) async {
+    final status = await channel.invokeMethod<String>('install', {
+      'path': file.path,
+      'version': release.version,
+      'build': release.build,
+      'sha256': release.sha256Hex,
+    });
+    return switch (status) {
+      'opened' => UpdateInstallResult.opened,
+      'permissionRequired' => UpdateInstallResult.permissionRequired,
+      _ => throw const FormatException('无法启动系统安装器'),
+    };
+  }
+
+  Future<void> openSettings() => channel.invokeMethod<void>('installSettings');
+}
+
 class UpdateService {
-  UpdateService({HttpClient Function()? clientFactory})
-    : _clientFactory = clientFactory ?? _defaultClient;
-  final HttpClient Function() _clientFactory;
-  static HttpClient _defaultClient() =>
-      HttpClient()..connectionTimeout = const Duration(seconds: 8);
-  Future<GithubRelease> latest() async {
-    final client = _clientFactory();
+  UpdateService({
+    Future<HttpClient> Function()? clientFactory,
+    this.installer = const UpdateInstaller(),
+  }) : _clientFactory = clientFactory ?? createCloudHttpClient;
+
+  final Future<HttpClient> Function() _clientFactory;
+  final UpdateInstaller installer;
+
+  Future<T> _connect<T>(Future<T> Function(HttpClient) action) async {
+    final client = await _clientFactory();
     try {
-      return await _fetch(client).timeout(const Duration(seconds: 15));
+      return await action(client);
     } on TimeoutException {
-      throw const HttpException('连接 GitHub 超时，请稍后重试');
+      throw const HttpException('连接更新服务器超时，请重试');
     } on SocketException {
-      throw const HttpException('暂时无法连接 GitHub，请检查网络后重试');
+      throw const HttpException('无法连接更新服务器，请检查网络');
+    } on HandshakeException {
+      throw const HttpException('更新服务器证书校验失败');
     } finally {
       client.close(force: true);
     }
   }
 
-  Future<GithubRelease> _fetch(HttpClient client) async {
-    final request = await client.getUrl(
-      Uri.parse(
-        'https://api.github.com/repos/$githubRepository/releases/latest',
-      ),
-    );
-    request.headers.set('User-Agent', 'gougou-wallet');
-    request.headers.set('Accept', 'application/vnd.github+json');
-    request.headers.set('X-GitHub-Api-Version', '2022-11-28');
-    final response = await request.close();
-    if ([403, 404, 429].contains(response.statusCode)) {
-      await response.drain<void>();
-      return _fromReleasePage(client);
+  Future<HttpClientResponse> _get(HttpClient client, String resource) async {
+    final request = await client
+        .getUrl(Uri.parse('$_base/$resource'))
+        .timeout(_manifestTimeout);
+    request.followRedirects = false;
+    request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
+    return request.close().timeout(_manifestTimeout);
+  }
+
+  Future<UpdateRelease> latest() => _connect((client) async {
+    final response = await _get(client, 'latest');
+    if (response.statusCode == HttpStatus.notFound) {
+      throw const HttpException('服务器暂未发布更新包');
     }
-    if (response.statusCode != 200) {
-      throw const HttpException('GitHub 暂时不可用，请稍后重试');
+    if (response.statusCode != HttpStatus.ok) {
+      throw const HttpException('更新服务器暂不可用，请稍后重试');
     }
     final bytes = <int>[];
-    await for (final chunk in response) {
-      if (bytes.length + chunk.length > 1024 * 1024) {
-        throw const FormatException('版本信息过大');
+    await for (final chunk in response.timeout(_streamTimeout)) {
+      if (bytes.length + chunk.length > _maxManifestBytes) {
+        throw const FormatException('服务器版本信息过大');
       }
       bytes.addAll(chunk);
     }
-    return GithubRelease.fromJson(
-      jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>,
-    );
-  }
+    return UpdateRelease.fromJson(jsonDecode(utf8.decode(bytes)));
+  });
 
-  Future<GithubRelease> _fromReleasePage(HttpClient client) async {
-    final request = await client.getUrl(
-      Uri.parse('$githubRepositoryUrl/releases/latest'),
-    );
-    request.followRedirects = false;
-    request.headers.set('User-Agent', 'gougou-wallet');
-    final response = await request.close();
-    final location = response.headers.value(HttpHeaders.locationHeader);
-    await response.drain<void>();
-    if (response.statusCode == 404) throw const HttpException('暂未找到正式版本');
-    if (![301, 302, 303, 307, 308].contains(response.statusCode)) {
-      throw const HttpException('GitHub 暂时不可用，请稍后重试');
+  Future<File> download(
+    UpdateRelease release, {
+    void Function(int)? onProgress,
+  }) async {
+    // Keep the download private until both its declared size and digest match.
+    final cache = await installer.stagingDirectory();
+    final folder = await cache.createTemp('release-');
+    try {
+      return await _connect((client) async {
+        if (_versionPattern.firstMatch(release.version)?.end !=
+            release.version.length) {
+          throw const FormatException('服务器版本信息有误');
+        }
+        final response = await _get(client, release.filename);
+        if (response.statusCode != HttpStatus.ok) {
+          throw const HttpException('安装包暂不可用，请重新检查更新');
+        }
+        if (response.contentLength != -1 &&
+            response.contentLength != release.size) {
+          throw const FormatException('安装包大小校验失败');
+        }
+        final part = File(path.join(folder.path, 'update.apk.part'));
+        final file = await part.open(mode: FileMode.writeOnly);
+        final result = _DigestSink();
+        final hash = sha256.startChunkedConversion(result);
+        var received = 0;
+        try {
+          await for (final chunk in response.timeout(_streamTimeout)) {
+            received += chunk.length;
+            if (received > release.size || received > _maxPackageBytes) {
+              throw const FormatException('安装包大小校验失败');
+            }
+            await file.writeFrom(chunk);
+            hash.add(chunk);
+            onProgress?.call(received);
+          }
+        } finally {
+          await file.close();
+          hash.close();
+        }
+        if (received != release.size ||
+            result.value.toString() != release.sha256Hex) {
+          throw const FormatException('安装包完整性校验失败，请重新下载');
+        }
+        return part.rename(path.join(folder.path, 'update.apk'));
+      });
+    } catch (_) {
+      try {
+        await folder.delete(recursive: true);
+      } on FileSystemException {
+        // Android may have already cleared the private cache.
+      }
+      rethrow;
     }
-    return GithubRelease.fromRedirect(location);
   }
+}
+
+class _DigestSink implements Sink<Digest> {
+  Digest? value;
+  @override
+  void add(Digest data) => value = data;
+  @override
+  void close() {}
 }
