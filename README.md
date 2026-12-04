@@ -1,10 +1,10 @@
 # 汪汪钱包
 
-独立实现的 Flutter Android 日常记账应用，当前版本 0.8.0。
+独立实现的 Flutter Android 日常记账应用，当前版本 0.8.1。
 
 ![汪汪钱包 Logo](assets/brand/wangwang-wallet-logo.png)
 
-支持 Android 7.0 及以上的 ARM64（64 位 Android）设备。Android 构建号为 `19`。
+支持 Android 7.0 及以上的 ARM64（64 位 Android）设备。Android 构建号为 `20`。
 应用标识为 `io.github.donia257.gougouwallet`。
 版本记录见 [CHANGELOG.md](CHANGELOG.md)。
 

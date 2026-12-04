@@ -290,7 +290,10 @@ class WalletStatsPage extends StatelessWidget {
       }
     }
     final sorted = spending.entries.toList()
-      ..sort((a, b) => b.value.compareTo(a.value));
+      ..sort((a, b) {
+        final amountOrder = b.value.compareTo(a.value);
+        return amountOrder == 0 ? a.key.compareTo(b.key) : amountOrder;
+      });
     final total = sorted.fold<int>(0, (sum, entry) => sum + entry.value);
     const tones = [
       Color(0xFFB6D2BC),
@@ -344,48 +347,12 @@ class WalletStatsPage extends StatelessWidget {
               if (sorted.isEmpty)
                 emptyState('这个月还没有支出', '支出账单会显示在分类图谱里。')
               else ...[
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(10),
-                  child: SizedBox(
-                    key: const ValueKey('spending-treemap'),
-                    height: 141,
-                    child: Row(
-                      children: [
-                        Expanded(
-                          flex: sorted.first.value,
-                          child: _ChartTile(
-                            label: ledger.categoryById(sorted.first.key).name,
-                            percent: percent(sorted.first.value),
-                            cents: sorted.first.value,
-                            color: tones.first,
-                            lead: true,
-                            onTap: () => onCategory(sorted.first.key),
-                          ),
-                        ),
-                        if (sorted.length > 1)
-                          Expanded(
-                            flex: total - sorted.first.value,
-                            child: Column(
-                              children: [
-                                for (var i = 1; i < sorted.length; i++)
-                                  Expanded(
-                                    flex: sorted[i].value,
-                                    child: _ChartTile(
-                                      label: ledger
-                                          .categoryById(sorted[i].key)
-                                          .name,
-                                      percent: percent(sorted[i].value),
-                                      cents: sorted[i].value,
-                                      color: tones[i % tones.length],
-                                      onTap: () => onCategory(sorted[i].key),
-                                    ),
-                                  ),
-                              ],
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
+                _SpendingTreemap(
+                  categories: sorted,
+                  labelFor: (id) => ledger.categoryById(id).name,
+                  percent: percent,
+                  tones: tones,
+                  onCategory: onCategory,
                 ),
                 const SizedBox(height: 7),
                 const Row(
@@ -481,6 +448,120 @@ class WalletStatsPage extends StatelessWidget {
         ),
       ],
     );
+  }
+}
+
+class _SpendingTreemap extends StatelessWidget {
+  const _SpendingTreemap({
+    required this.categories,
+    required this.labelFor,
+    required this.percent,
+    required this.tones,
+    required this.onCategory,
+  });
+
+  final List<MapEntry<String, int>> categories;
+  final String Function(String) labelFor;
+  final String Function(int) percent;
+  final List<Color> tones;
+  final ValueChanged<String> onCategory;
+  static const _height = 141.0;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final bounds = Offset.zero & Size(constraints.maxWidth, _height);
+      final scale = MediaQuery.textScalerOf(context).scale(12) / 12;
+      final minWidth = 50 * scale;
+      final minHeight = 34 * scale;
+      final capacity = (bounds.width * bounds.height / (minWidth * minHeight))
+          .floor()
+          .clamp(1, categories.length);
+      final weights = categories
+          .take(capacity)
+          .map((entry) => entry.value)
+          .toList();
+      var tiles = _partition(weights, bounds);
+      while (tiles.length > 1 &&
+          tiles.any(
+            (tile) => tile.width < minWidth || tile.height < minHeight,
+          )) {
+        weights.removeLast();
+        tiles = _partition(weights, bounds);
+      }
+      final omitted = categories
+          .skip(tiles.length)
+          .fold<int>(0, (sum, entry) => sum + entry.value);
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(10),
+            child: SizedBox(
+              key: const ValueKey('spending-treemap'),
+              height: _height,
+              child: Stack(
+                children: [
+                  for (var i = 0; i < tiles.length; i++)
+                    Positioned.fromRect(
+                      key: ValueKey('spending-tile-${categories[i].key}'),
+                      rect: tiles[i],
+                      child: _ChartTile(
+                        label: labelFor(categories[i].key),
+                        percent: percent(categories[i].value),
+                        cents: categories[i].value,
+                        color: tones[i % tones.length],
+                        lead: i == 0,
+                        onTap: () => onCategory(categories[i].key),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          if (omitted > 0)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(
+                '另有 ${categories.length - tiles.length} 类 · ${yuan(omitted)}（${percent(omitted)}），见下方明细',
+                style: const TextStyle(color: muted, fontSize: 11),
+              ),
+            ),
+        ],
+      );
+    },
+  );
+
+  // Split along the longer edge, keeping the two sides as close in weight as possible.
+  static List<Rect> _partition(List<int> weights, Rect area) {
+    if (weights.length == 1) return [area];
+    final total = weights.fold<int>(0, (sum, weight) => sum + weight);
+    var firstWeight = weights.first;
+    var split = 1;
+    while (split < weights.length - 1) {
+      final nextWeight = firstWeight + weights[split];
+      if ((2 * nextWeight - total).abs() >= (2 * firstWeight - total).abs()) {
+        break;
+      }
+      firstWeight = nextWeight;
+      split++;
+    }
+    final fraction = firstWeight / total;
+    final Rect first;
+    final Rect second;
+    if (area.width >= area.height) {
+      final edge = area.left + area.width * fraction;
+      first = Rect.fromLTRB(area.left, area.top, edge, area.bottom);
+      second = Rect.fromLTRB(edge, area.top, area.right, area.bottom);
+    } else {
+      final edge = area.top + area.height * fraction;
+      first = Rect.fromLTRB(area.left, area.top, area.right, edge);
+      second = Rect.fromLTRB(area.left, edge, area.right, area.bottom);
+    }
+    return [
+      ..._partition(weights.sublist(0, split), first),
+      ..._partition(weights.sublist(split), second),
+    ];
   }
 }
 

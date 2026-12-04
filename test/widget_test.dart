@@ -64,8 +64,8 @@ class FakeUpdateService extends UpdateService {
   Future<UpdateRelease> latest() async {
     calls++;
     return UpdateRelease(
-      version: '0.8.1',
-      build: 20,
+      version: '0.8.2',
+      build: 21,
       size: 40000000,
       sha256Hex: 'a' * 64,
       notes: '更新内容',
@@ -496,7 +496,7 @@ void main() {
       await tester.tap(find.widgetWithText(FilledButton, '检查更新'));
       await tester.pumpAndSettle();
       expect(service.calls, 1);
-      expect(find.text('发现新版本 v0.8.1'), findsOneWidget);
+      expect(find.text('发现新版本 v0.8.2'), findsOneWidget);
       await tester.tap(find.text('下载并安装'));
       await tester.pumpAndSettle();
       expect(service.downloads, 1);
@@ -734,6 +734,70 @@ void main() {
       await tester.pumpAndSettle();
       expect(heat.hitTestable(), findsOneWidget);
       expect(week, findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'spending treemap fills the chart for the reported three amounts',
+    (tester) async {
+      tester.view.physicalSize = const Size(392, 850);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final now = DateTime.now();
+      final repository = MemoryRepository(
+        Ledger.empty().copyWith(
+          entries: [
+            for (final (id, category, cents) in [
+              ('main', 'expense-0', 4850),
+              ('other', 'expense-8', 1500),
+              ('tiny', 'expense-2', 100),
+            ])
+              LedgerEntry(
+                id: id,
+                category: category,
+                cents: cents,
+                type: EntryType.expense,
+                date: now,
+                accountId: 'cash',
+              ),
+          ],
+        ),
+      );
+      await tester.pumpWidget(
+        DailyApp(home: LedgerHome(repository: repository)),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('wallet-tab-2')));
+      await tester.pumpAndSettle();
+      final chart = tester.getRect(
+        find.byKey(const ValueKey('spending-treemap')),
+      );
+      final main = tester.getRect(
+        find.byKey(const ValueKey('spending-tile-expense-0')),
+      );
+      final other = tester.getRect(
+        find.byKey(const ValueKey('spending-tile-expense-8')),
+      );
+      expect(main.topLeft, chart.topLeft);
+      expect(other.bottomRight, chart.bottomRight);
+      expect(main.bottom, chart.bottom);
+      expect(other.top, chart.top);
+      expect(main.right, closeTo(other.left, .001));
+      expect(find.text('另有 1 类 · ¥1.00（1.6%），见下方明细'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('spending-tile-expense-2')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('stat-category-expense-2')),
+        findsOneWidget,
+      );
+      await tester.tapAt(other.bottomRight - const Offset(15, 13));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('entry-other')), findsOneWidget);
+      expect(find.byKey(const ValueKey('entry-tiny')), findsNothing);
       expect(tester.takeException(), isNull);
     },
   );
